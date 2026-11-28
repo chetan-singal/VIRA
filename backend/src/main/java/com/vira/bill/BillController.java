@@ -26,6 +26,11 @@ public class BillController {
         return billService.create(request);
     }
 
+    @PostMapping("/preview")
+    public BillPreviewResponse preview(@Valid @RequestBody BillPreviewRequest request) {
+        return billService.preview(request);
+    }
+
     @PutMapping("/{id}")
     public BillResponse edit(@PathVariable Long id, @Valid @RequestBody BillRequest request) {
         return billService.edit(id, request);

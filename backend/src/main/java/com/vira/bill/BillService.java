@@ -5,15 +5,11 @@ import com.vira.common.FieldValidationException;
 import com.vira.common.Money;
 import com.vira.common.NotFoundException;
 import com.vira.common.RecordActions;
-import com.vira.item.Item;
-import com.vira.item.ItemRepository;
 import com.vira.ledger.LedgerService;
 import com.vira.ledger.NumberSequenceService;
 import com.vira.shop.DocumentNumberService;
 import com.vira.party.Party;
 import com.vira.party.PartyService;
-import com.vira.pricing.LinePrice;
-import com.vira.pricing.PricingCalculator;
 
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -26,15 +22,15 @@ import java.util.List;
 public class BillService {
 
     private final BillRepository bills;
-    private final ItemRepository items;
+    private final BillCalculator calculator;
     private final PartyService partyService;
     private final LedgerService ledger;
     private final DocumentNumberService documentNumbers;
 
-    public BillService(BillRepository bills, ItemRepository items, PartyService partyService,
+    public BillService(BillRepository bills, BillCalculator calculator, PartyService partyService,
                         LedgerService ledger, DocumentNumberService documentNumbers) {
         this.bills = bills;
-        this.items = items;
+        this.calculator = calculator;
         this.partyService = partyService;
         this.ledger = ledger;
         this.documentNumbers = documentNumbers;
@@ -59,13 +55,12 @@ public class BillService {
         bill.setPartyId(party == null ? null : party.getId());
         bill.setPartyNameSnapshot(party == null ? null : party.getName());
 
-        BigDecimal netAmount = priceLines(bill, r.lines());
+        BillCalculation calculation = calculator.calculate(r.lines(), r.roundOff());
+        applyLines(bill, calculation);
+        BigDecimal grandTotal = calculation.totals().grandTotal();
 
-        BigDecimal roundOff = r.roundOff() != null ? Money.round(r.roundOff()) : nearestRupeeRoundOff(netAmount);
-        BigDecimal grandTotal = Money.round(netAmount.add(roundOff));
-
-        bill.setNetAmount(netAmount);
-        bill.setRoundOff(roundOff);
+        bill.setNetAmount(calculation.totals().netAmount());
+        bill.setRoundOff(calculation.totals().roundOff());
         bill.setGrandTotal(grandTotal);
 
         bill.setBillNo(r.billType() == BillType.CASH
@@ -83,43 +78,38 @@ public class BillService {
         return toResponse(saved, false);
     }
 
-    private BigDecimal priceLines(Bill bill, List<BillLineRequest> lineRequests) {
-        bill.getItems().clear(); // no-op on create (already empty); on edit, orphanRemoval drops the old lines
-        BigDecimal netAmount = BigDecimal.ZERO;
-        for (int i = 0; i < lineRequests.size(); i++) {
-            BillLineRequest lineReq = lineRequests.get(i);
-            final int lineIndex = i;
-
-            Item item = items.findById(lineReq.itemId())
-                    .orElseThrow(() -> new FieldValidationException(
-                            "lines[" + lineIndex + "].itemId", "Item not found"));
-
-            LinePrice price;
-            try {
-                price = PricingCalculator.priceLine(
-                        item.getItemType(), lineReq.mrp(), lineReq.discountPercent(), lineReq.netRate());
-            } catch (FieldValidationException e) {
-                var first = e.getErrors().get(0);
-                throw new FieldValidationException("lines[" + lineIndex + "]." + first.field(), first.message());
-            }
-            BigDecimal amount = Money.round(price.rate().multiply(BigDecimal.valueOf(lineReq.qty())));
-
-            BillItem line = new BillItem();
-            line.setItemId(item.getId());
-            line.setItemNameSnapshot(item.getName());
-            line.setItemTypeSnapshot(item.getItemType());
-            line.setUnitSnapshot(item.getUnit());
-            line.setMrpSnapshot(price.mrp());
-            line.setDiscountPercentSnapshot(price.discountPercent());
-            line.setRateSnapshot(price.rate());
-            line.setQty(lineReq.qty());
-            line.setAmount(amount);
-            line.setLineNo(i + 1);
-            bill.addItem(line);
-
-            netAmount = netAmount.add(amount);
+    /** What Save would store and show, without writing anything: no bill, number, ledger or pricing change. */
+    @Transactional(readOnly = true)
+    public BillPreviewResponse preview(BillPreviewRequest r) {
+        if (r.billType() == BillType.PARTY && r.partyId() == null) {
+            throw new FieldValidationException("partyId", "Required for a Party Bill");
         }
-        return Money.round(netAmount);
+        Party party = r.billType() == BillType.PARTY ? partyService.loadActive(r.partyId()) : null;
+
+        BillCalculation calculation = calculator.calculate(r.lines(), r.roundOff());
+        List<BillLineResponse> lines = calculation.lines().stream().map(BillService::toLineResponse).toList();
+
+        BigDecimal previous = party == null ? null : party.getCurrentBalance();
+        BigDecimal totalDue = previous == null ? null : Money.round(previous.add(calculation.totals().grandTotal()));
+        return new BillPreviewResponse(lines, calculation.totals(), previous, totalDue);
+    }
+
+    private void applyLines(Bill bill, BillCalculation calculation) {
+        bill.getItems().clear(); // no-op on create (already empty); on edit, orphanRemoval drops the old lines
+        for (PricedLine priced : calculation.lines()) {
+            BillItem line = new BillItem();
+            line.setItemId(priced.itemId());
+            line.setItemNameSnapshot(priced.itemName());
+            line.setItemTypeSnapshot(priced.itemType());
+            line.setUnitSnapshot(priced.unit());
+            line.setMrpSnapshot(priced.mrp());
+            line.setDiscountPercentSnapshot(priced.discountPercent());
+            line.setRateSnapshot(priced.rate());
+            line.setQty(priced.qty());
+            line.setAmount(priced.amount());
+            line.setLineNo(priced.lineNo());
+            bill.addItem(line);
+        }
     }
 
     @Transactional
@@ -148,12 +138,12 @@ public class BillService {
         bill.setPartyId(newParty == null ? null : newParty.getId());
         bill.setPartyNameSnapshot(newParty == null ? null : newParty.getName());
 
-        BigDecimal netAmount = priceLines(bill, r.lines());
-        BigDecimal roundOff = r.roundOff() != null ? Money.round(r.roundOff()) : nearestRupeeRoundOff(netAmount);
-        BigDecimal grandTotal = Money.round(netAmount.add(roundOff));
+        BillCalculation calculation = calculator.calculate(r.lines(), r.roundOff());
+        applyLines(bill, calculation);
+        BigDecimal grandTotal = calculation.totals().grandTotal();
 
-        bill.setNetAmount(netAmount);
-        bill.setRoundOff(roundOff);
+        bill.setNetAmount(calculation.totals().netAmount());
+        bill.setRoundOff(calculation.totals().roundOff());
         bill.setGrandTotal(grandTotal);
         bill.setEdited(true);
         bill.setLastEditedAt(LocalDateTime.now());
@@ -221,9 +211,9 @@ public class BillService {
                 && partyService.loadAny(b.getPartyId()).isDeleted();
     }
 
-    private BigDecimal nearestRupeeRoundOff(BigDecimal netAmount) {
-        BigDecimal nearestWhole = netAmount.setScale(0, Money.ROUNDING);
-        return nearestWhole.subtract(netAmount).setScale(Money.SCALE, Money.ROUNDING);
+    private static BillLineResponse toLineResponse(PricedLine p) {
+        return new BillLineResponse(p.itemId(), p.itemName(), p.unit(), p.itemType(), p.mrp(),
+                p.discountPercent(), p.rate(), p.qty(), p.amount(), p.lineNo());
     }
 
     private BillResponse toResponse(Bill b, boolean partyDeleted) {
