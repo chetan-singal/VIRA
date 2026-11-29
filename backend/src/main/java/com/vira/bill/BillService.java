@@ -78,18 +78,24 @@ public class BillService {
         return toResponse(saved, false);
     }
 
-    /** What Save would store and show, without writing anything: no bill, number, ledger or pricing change. */
+    /**
+     * What Save would store and show, without writing anything: no bill, number, ledger or pricing change.
+     * With a billId it previews an edit of that bill and follows the edit rules (a deleted bill or an
+     * inactive Party is refused); its saved lines can be kept and its own effect on the Party is left out
+     * of the previous balance.
+     */
     @Transactional(readOnly = true)
     public BillPreviewResponse preview(BillPreviewRequest r) {
+        Bill existing = r.billId() == null ? null : loadEditable(r.billId());
         if (r.billType() == BillType.PARTY && r.partyId() == null) {
             throw new FieldValidationException("partyId", "Required for a Party Bill");
         }
         Party party = r.billType() == BillType.PARTY ? partyService.loadActive(r.partyId()) : null;
 
-        BillCalculation calculation = calculator.calculate(r.lines(), r.roundOff());
+        BillCalculation calculation = calculator.calculate(savedLinesOf(existing), r.lines(), r.roundOff());
         List<BillLineResponse> lines = calculation.lines().stream().map(BillService::toLineResponse).toList();
 
-        BigDecimal previous = party == null ? null : party.getCurrentBalance();
+        BigDecimal previous = party == null ? null : balanceBeforeThisBill(party, existing);
         BigDecimal totalDue = previous == null ? null : Money.round(previous.add(calculation.totals().grandTotal()));
         return new BillPreviewResponse(lines, calculation.totals(), previous, totalDue);
     }
@@ -114,13 +120,7 @@ public class BillService {
 
     @Transactional
     public BillResponse edit(Long id, BillRequest r) {
-        Bill bill = find(id);
-        if (bill.isDeleted()) {
-            throw new BusinessRuleException("BILL_DELETED", "This bill is deleted. Restore it first.");
-        }
-        if (bill.getBillType() == BillType.PARTY) {
-            partyService.loadActive(bill.getPartyId());
-        }
+        Bill bill = loadEditable(id);
         if (r.billType() == BillType.PARTY && r.partyId() == null) {
             throw new FieldValidationException("partyId", "Required for a Party Bill");
         }
@@ -138,7 +138,8 @@ public class BillService {
         bill.setPartyId(newParty == null ? null : newParty.getId());
         bill.setPartyNameSnapshot(newParty == null ? null : newParty.getName());
 
-        BillCalculation calculation = calculator.calculate(r.lines(), r.roundOff());
+        // the saved lines are read before applyLines replaces them
+        BillCalculation calculation = calculator.calculate(savedLinesOf(bill), r.lines(), r.roundOff());
         applyLines(bill, calculation);
         BigDecimal grandTotal = calculation.totals().grandTotal();
 
@@ -204,6 +205,40 @@ public class BillService {
 
     Bill find(Long id) {
         return bills.findById(id).orElseThrow(() -> new NotFoundException("Bill " + id + " not found"));
+    }
+
+    /** The bill an edit works on: it must exist, must not be deleted, and its Party (if any) must be active. */
+    private Bill loadEditable(Long id) {
+        Bill bill = find(id);
+        if (bill.isDeleted()) {
+            throw new BusinessRuleException("BILL_DELETED", "This bill is deleted. Restore it first.");
+        }
+        if (bill.getBillType() == BillType.PARTY) {
+            partyService.loadActive(bill.getPartyId());
+        }
+        return bill;
+    }
+
+    /** The lines the bill holds now, as a kept line sees them. Empty for a new bill (null). */
+    private static List<SavedLine> savedLinesOf(Bill bill) {
+        if (bill == null) {
+            return List.of();
+        }
+        return bill.getItems().stream()
+                .map(i -> new SavedLine(i.getLineNo(), i.getItemId(), i.getItemNameSnapshot(),
+                        i.getItemTypeSnapshot(), i.getUnitSnapshot()))
+                .toList();
+    }
+
+    /**
+     * The Party's balance as Save will see it. Save first takes the bill's old effect back out, so when
+     * the same Party stays on a saved Party Bill that effect is left out here too.
+     */
+    private static BigDecimal balanceBeforeThisBill(Party party, Bill existing) {
+        BigDecimal balance = party.getCurrentBalance();
+        boolean sameParty = existing != null && existing.getBillType() == BillType.PARTY
+                && party.getId().equals(existing.getPartyId());
+        return sameParty ? Money.round(balance.subtract(existing.getGrandTotal())) : balance;
     }
 
     private boolean partyDeleted(Bill b) {

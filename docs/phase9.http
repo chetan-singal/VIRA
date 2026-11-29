@@ -1,0 +1,145 @@
+@base = http://127.0.0.1:8080/api
+# Step 1 requests only: set these to ids that exist in your database (GET {{base}}/items shows them).
+# @itemId must be an MRP item and @netRateItemId a Net Rate item. The Step 2 requests create their own data.
+@itemId = 1
+@netRateItemId = 2
+
+### Step 1.1 Cash preview with an MRP line and a Net Rate line
+# Expect: rate 450.00, netAmount 1823.40, autoRoundOff -0.40, grandTotal 1823.00, totalMrp 1000.00, totalDiscount 100.00
+POST {{base}}/bills/preview
+Content-Type: application/json
+
+{
+  "billType": "CASH",
+  "roundOff": null,
+  "lines": [
+    { "itemId": {{itemId}}, "qty": 2, "mrp": 500.00, "discountPercent": 10.00 },
+    { "itemId": {{netRateItemId}}, "qty": 1, "netRate": 923.40 }
+  ]
+}
+
+### Step 1.2 The same preview with a manual round-off of 1.60: grandTotal 1825.00
+POST {{base}}/bills/preview
+Content-Type: application/json
+
+{
+  "billType": "CASH",
+  "roundOff": 1.60,
+  "lines": [
+    { "itemId": {{itemId}}, "qty": 2, "mrp": 500.00, "discountPercent": 10.00 },
+    { "itemId": {{netRateItemId}}, "qty": 1, "netRate": 923.40 }
+  ]
+}
+
+### Step 1.3 A discount of 101: 400 with lines[0].discountPercent
+POST {{base}}/bills/preview
+Content-Type: application/json
+
+{
+  "billType": "CASH",
+  "lines": [ { "itemId": {{itemId}}, "qty": 1, "mrp": 500.00, "discountPercent": 101.00 } ]
+}
+
+### Step 2.1 A new item, a Cash Bill with one line for it
+# @name step2item
+POST {{base}}/items
+Content-Type: application/json
+
+{ "name": "Step 2 Pad", "unit": "Pcs", "itemType": "MRP", "mrp": 500.00, "defaultDiscountPercent": 10.00 }
+
+###
+# @name step2bill
+POST {{base}}/bills
+Content-Type: application/json
+
+{
+  "billType": "CASH",
+  "billDate": "2026-11-28",
+  "lines": [ { "itemId": {{step2item.response.body.id}}, "qty": 2, "mrp": 500.00, "discountPercent": 10.00 } ]
+}
+
+### Step 2.2 Delete that item (permanent delete)
+DELETE {{base}}/items/{{step2item.response.body.id}}
+
+### Step 2.3 The bill still shows the line: itemId null, itemName "Step 2 Pad"
+GET {{base}}/bills/{{step2bill.response.body.id}}
+
+### Step 2.4 Keep saved line 1 with the same qty and prices: 200, the line keeps its name
+PUT {{base}}/bills/{{step2bill.response.body.id}}
+Content-Type: application/json
+
+{
+  "billType": "CASH",
+  "billDate": "2026-11-28",
+  "lines": [ { "keepLineNo": 1, "qty": 2, "mrp": 500.00, "discountPercent": 10.00 } ]
+}
+
+### Step 2.5 Naming the deleted item again: 400 "Item not found" on lines[0].itemId
+PUT {{base}}/bills/{{step2bill.response.body.id}}
+Content-Type: application/json
+
+{
+  "billType": "CASH",
+  "billDate": "2026-11-28",
+  "lines": [ { "itemId": {{step2item.response.body.id}}, "qty": 2, "mrp": 500.00, "discountPercent": 10.00 } ]
+}
+
+### Step 2.6 Both itemId and keepLineNo: 400 "Send either itemId or keepLineNo" on lines[0].itemId
+PUT {{base}}/bills/{{step2bill.response.body.id}}
+Content-Type: application/json
+
+{
+  "billType": "CASH",
+  "billDate": "2026-11-28",
+  "lines": [ { "itemId": {{step2item.response.body.id}}, "keepLineNo": 1, "qty": 2, "mrp": 500.00, "discountPercent": 10.00 } ]
+}
+
+### Step 2.7 A Party Bill: a party who owes 200.00 and a bill of 450.00 for it
+# @name step2itemB
+POST {{base}}/items
+Content-Type: application/json
+
+{ "name": "Step 2 Pad B", "unit": "Pcs", "itemType": "MRP", "mrp": 500.00, "defaultDiscountPercent": 10.00 }
+
+###
+# @name step2party
+POST {{base}}/parties
+Content-Type: application/json
+
+{ "name": "Step 2 Party", "openingBalance": 200.00 }
+
+###
+# @name step2partyBill
+POST {{base}}/bills
+Content-Type: application/json
+
+{
+  "billType": "PARTY",
+  "partyId": {{step2party.response.body.id}},
+  "billDate": "2026-11-28",
+  "lines": [ { "itemId": {{step2itemB.response.body.id}}, "qty": 1, "mrp": 500.00, "discountPercent": 10.00 } ]
+}
+
+### The party now owes 650.00
+GET {{base}}/parties/{{step2party.response.body.id}}
+
+### Step 2.8 Preview with the id of that bill: previousBalance 200.00 (not 650.00), totalDue 650.00
+POST {{base}}/bills/preview
+Content-Type: application/json
+
+{
+  "billId": {{step2partyBill.response.body.id}},
+  "billType": "PARTY",
+  "partyId": {{step2party.response.body.id}},
+  "lines": [ { "keepLineNo": 1, "qty": 1, "mrp": 500.00, "discountPercent": 10.00 } ]
+}
+
+### Step 2.9 The same preview without billId and with keepLineNo: 400 "Only a saved bill has saved lines"
+POST {{base}}/bills/preview
+Content-Type: application/json
+
+{
+  "billType": "PARTY",
+  "partyId": {{step2party.response.body.id}},
+  "lines": [ { "keepLineNo": 1, "qty": 1, "mrp": 500.00, "discountPercent": 10.00 } ]
+}
