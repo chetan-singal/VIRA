@@ -46,4 +46,19 @@ class NumberSequenceServiceTest {
     void unknownSequenceNameThrowsNotFound() {
         assertThrows(NotFoundException.class, () -> sequenceService.nextValue("NOT_A_SEQUENCE"));
     }
+
+    @Test
+    void peekValueReturnsTheNextValueAndDoesNotChangeIt() {
+        int first = sequenceService.peekValue(NumberSequenceService.BILL);
+        int second = sequenceService.peekValue(NumberSequenceService.BILL);
+
+        assertThat(second).isEqualTo(first);
+        assertThat(sequenceService.nextValue(NumberSequenceService.BILL)).isEqualTo(first);
+        assertThat(sequenceService.peekValue(NumberSequenceService.BILL)).isEqualTo(first + 1);
+    }
+
+    @Test
+    void peekingAnUnknownSequenceThrowsNotFound() {
+        assertThrows(NotFoundException.class, () -> sequenceService.peekValue("NOT_A_SEQUENCE"));
+    }
 }

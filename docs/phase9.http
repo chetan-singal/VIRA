@@ -143,3 +143,45 @@ Content-Type: application/json
   "partyId": {{step2party.response.body.id}},
   "lines": [ { "keepLineNo": 1, "qty": 1, "mrp": 500.00, "discountPercent": 10.00 } ]
 }
+
+### Step 3.1 The next Cash Bill number: your Cash prefix and number (for example C-1001). Send it twice: the same number both times
+GET {{base}}/bills/next-number?billType=CASH
+
+### Step 3.2 The next Party Bill number: your Party prefix and the same counter
+GET {{base}}/bills/next-number?billType=PARTY
+
+### Step 3.3 A new item, then a Cash Bill for it
+# @name step3item
+POST {{base}}/items
+Content-Type: application/json
+
+{ "name": "Step 3 Pad", "unit": "Pcs", "itemType": "MRP", "mrp": 500.00, "defaultDiscountPercent": 10.00 }
+
+###
+# @name step3bill
+POST {{base}}/bills
+Content-Type: application/json
+
+{
+  "billType": "CASH",
+  "billDate": "2026-11-30",
+  "lines": [ { "itemId": {{step3item.response.body.id}}, "qty": 1, "mrp": 500.00, "discountPercent": 10.00 } ]
+}
+
+### Step 3.4 The next Cash number is one higher than in Step 3.1; the Party number is one higher than in Step 3.2
+GET {{base}}/bills/next-number?billType=CASH
+
+###
+GET {{base}}/bills/next-number?billType=PARTY
+
+### Step 3.5 Delete that bill: the next number does not go back
+DELETE {{base}}/bills/{{step3bill.response.body.id}}
+
+###
+GET {{base}}/bills/next-number?billType=CASH
+
+### Step 3.6 No billType: 400 MALFORMED_REQUEST in the normal error shape
+GET {{base}}/bills/next-number
+
+### Step 3.7 billType=XYZ: 400 MALFORMED_REQUEST
+GET {{base}}/bills/next-number?billType=XYZ

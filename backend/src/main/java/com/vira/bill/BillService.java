@@ -100,6 +100,13 @@ public class BillService {
         return new BillPreviewResponse(lines, calculation.totals(), previous, totalDue);
     }
 
+    /** The number the next bill of this type will get. Read only: nothing is issued or reserved. */
+    @Transactional(readOnly = true)
+    public BillNumberPreview nextNumber(BillType billType) {
+        return new BillNumberPreview(billType == BillType.CASH
+                ? documentNumbers.peekCashBillNo() : documentNumbers.peekPartyBillNo());
+    }
+
     private void applyLines(Bill bill, BillCalculation calculation) {
         bill.getItems().clear(); // no-op on create (already empty); on edit, orphanRemoval drops the old lines
         for (PricedLine priced : calculation.lines()) {

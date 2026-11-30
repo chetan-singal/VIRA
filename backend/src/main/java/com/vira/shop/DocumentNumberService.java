@@ -29,6 +29,18 @@ public class DocumentNumberService {
         return prefixed(ShopProfile::getPartyBillPrefix, NumberSequenceService.BILL);
     }
 
+    /** The number the next Cash Bill will get, without issuing it. Reading is not a reservation. */
+    @Transactional(readOnly = true)
+    public String peekCashBillNo() {
+        return peeked(ShopProfile::getCashBillPrefix, NumberSequenceService.BILL);
+    }
+
+    /** The number the next Party Bill will get, without issuing it. Reading is not a reservation. */
+    @Transactional(readOnly = true)
+    public String peekPartyBillNo() {
+        return peeked(ShopProfile::getPartyBillPrefix, NumberSequenceService.BILL);
+    }
+
     @Transactional
     public String nextVoucherNo() {
         return prefixed(ShopProfile::getVoucherPrefix, NumberSequenceService.VOUCHER);
@@ -40,7 +52,14 @@ public class DocumentNumberService {
     }
 
     private String prefixed(Function<ShopProfile, String> prefixOf, String sequence) {
-        String prefix = profiles.findById(1L).map(prefixOf).orElse("");
-        return prefix + numbers.nextValue(sequence);
+        return prefix(prefixOf) + numbers.nextValue(sequence);
+    }
+
+    private String peeked(Function<ShopProfile, String> prefixOf, String sequence) {
+        return prefix(prefixOf) + numbers.peekValue(sequence);
+    }
+
+    private String prefix(Function<ShopProfile, String> prefixOf) {
+        return profiles.findById(1L).map(prefixOf).orElse("");
     }
 }

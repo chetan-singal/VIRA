@@ -20,6 +20,11 @@ public class BillController {
         return billService.get(id);
     }
 
+    @GetMapping("/next-number")
+    public BillNumberPreview nextNumber(@RequestParam BillType billType) {
+        return billService.nextNumber(billType);
+    }
+
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
     public BillResponse create(@Valid @RequestBody BillRequest request) {

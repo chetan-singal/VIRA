@@ -27,6 +27,17 @@ public class NumberSequenceService {
         return issued; // D3 — issue, then increment
     }
 
+    /**
+     * The number nextValue will issue next, read with no lock and no increment. Reading is not a
+     * reservation: another save may take the number first.
+     */
+    @Transactional(readOnly = true)
+    public int peekValue(String sequenceName) {
+        return repo.findById(sequenceName)
+                .orElseThrow(() -> new NotFoundException("Unknown sequence: " + sequenceName))
+                .getNextValue();
+    }
+
     /** First-run setup only: sets the next number to issue (D8). */
     @Transactional
     public void seed(String sequenceName, int nextValue) {

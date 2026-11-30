@@ -10,13 +10,18 @@ import org.springframework.test.web.servlet.MockMvc;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
  * BillLineRequest and BillPreviewRequest each have two constructors. These tests send raw JSON
- * and check what reaches the service, which proves Jackson uses the full constructor.
+ * and check what reaches the service, which proves Jackson uses the full constructor. The
+ * next-number tests check the answer and the error shape of GET /api/bills/next-number.
  */
 @WebMvcTest(BillController.class)
 class BillControllerTest {
@@ -79,5 +84,34 @@ class BillControllerTest {
         assertThat(request.partyId()).isEqualTo(3L);
         assertThat(request.roundOff()).isEqualByComparingTo("0.60");
         assertThat(request.lines().get(0).keepLineNo()).isEqualTo(1);
+    }
+
+    @Test
+    void nextNumberAnswersWithTheBillNo() throws Exception {
+        when(billService.nextNumber(BillType.CASH)).thenReturn(new BillNumberPreview("C-1001"));
+
+        mockMvc.perform(get("/api/bills/next-number").param("billType", "CASH"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.billNo").value("C-1001"));
+
+        verify(billService).nextNumber(BillType.CASH);
+    }
+
+    @Test
+    void aMissingBillTypeAnswersMalformedRequest() throws Exception {
+        mockMvc.perform(get("/api/bills/next-number"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("MALFORMED_REQUEST"));
+
+        verifyNoInteractions(billService);
+    }
+
+    @Test
+    void anUnknownBillTypeAnswersMalformedRequest() throws Exception {
+        mockMvc.perform(get("/api/bills/next-number").param("billType", "XYZ"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("MALFORMED_REQUEST"));
+
+        verifyNoInteractions(billService);
     }
 }
