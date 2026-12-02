@@ -45,6 +45,8 @@ export const billApi = {
   update: (id, body, opts) => api.put(`/bills/${id}`, body, opts),
   remove: (id, opts) => api.delete(`/bills/${id}`, opts),
   restore: (id, opts) => api.post(`/bills/${id}/restore`, undefined, opts),
+  preview: (body, opts) => api.post('/bills/preview', body, opts),
+  nextNumber: (billType, opts) => api.get('/bills/next-number', { ...opts, query: { billType } }),
 };
 
 export const voucherApi = {

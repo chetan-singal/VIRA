@@ -11,7 +11,7 @@ import VoucherForm from './forms/VoucherForm';
  */
 
 // ---- look-ups used by the Party / Supplier pickers (replaceable in the component gallery) ----
-async function lookupParties(q) {
+export async function lookupParties(q) {
   const page = await partyApi.list({ q, size: 8, sort: 'name,asc' });
   return page.content.map((p) => ({ id: p.id, label: p.name, detail: p.city || p.phone || undefined }));
 }

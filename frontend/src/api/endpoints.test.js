@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { partyApi, shopApi, supplierApi } from './endpoints';
+import { billApi, partyApi, shopApi, supplierApi } from './endpoints';
 
 function reply(status, body) {
   const text = body === undefined ? '' : JSON.stringify(body);
@@ -49,5 +49,29 @@ describe('summary calls', () => {
       '/api/suppliers/summary',
       '/api/suppliers/7/summary',
     ]);
+  });
+});
+
+describe('bill calls', () => {
+  it('preview posts the body to /bills/preview', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(reply(200, { lines: [] }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await billApi.preview({ billType: 'CASH', lines: [] });
+
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe('/api/bills/preview');
+    expect(init.method).toBe('POST');
+    expect(JSON.parse(init.body)).toEqual({ billType: 'CASH', lines: [] });
+  });
+
+  it('nextNumber sends billType as a query parameter', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(reply(200, { billNo: 'C-1001' }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    expect(await billApi.nextNumber('PARTY')).toEqual({ billNo: 'C-1001' });
+
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/bills/next-number?billType=PARTY');
+    expect(fetchMock.mock.calls[0][1].method).toBe('GET');
   });
 });
