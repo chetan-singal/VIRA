@@ -1,0 +1,78 @@
+/* Phase 9: the New Bill screen. Every class starts with nb-.
+   Colours come only from tokens.css, so the dark theme needs no extra rules here. */
+
+.nb-page {
+  --nb-row-h: 40px;
+  --nb-th-h: 34px;
+  display: flex; flex-direction: column; gap: 12px;
+  height: 100%; min-height: 520px;
+}
+
+/* ---------- header band ---------- */
+.nb-head {
+  display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px 16px;
+  padding: 14px 16px; background: var(--surface); border: 1px solid var(--border);
+  border-radius: var(--radius); box-shadow: var(--shadow-sm);
+}
+.nb-head > .field { width: 160px; }
+.nb-head .input[readonly] { background: var(--surface-3); font-weight: 600; }
+.nb-search { display: flex; flex: 1 1 360px; align-items: flex-end; gap: 10px; min-width: 0; }
+.nb-search-field { flex: 1; min-width: 0; }
+
+/* ---------- the lines ---------- */
+.nb-grid {
+  flex: 1 1 auto; min-height: 200px;
+  max-height: calc(var(--nb-th-h) + 15 * var(--nb-row-h) + 2px);
+  overflow: auto;
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow-sm);
+}
+.nb-table { width: 100%; min-width: 960px; border-collapse: separate; border-spacing: 0; font-size: 13px; }
+.nb-table th {
+  position: sticky; top: 0; z-index: 1;
+  height: var(--nb-th-h); padding: 0 8px;
+  background: var(--surface-3); border-bottom: 1px solid var(--border-strong);
+  font-size: 12px; font-weight: 700; color: var(--text-2); text-align: left; white-space: nowrap;
+}
+.nb-table td { height: var(--nb-row-h); padding: 4px 8px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+.nb-table .r { text-align: right; }
+.nb-col-no { width: 56px; }
+.nb-col-unit { width: 88px; }
+.nb-col-num { width: 120px; }
+.nb-col-disc { width: 96px; }
+.nb-col-qty { width: 120px; }
+.nb-col-act { width: 52px; text-align: center; }
+.nb-table tbody tr:hover { background: var(--surface-2); }
+.nb-name { max-width: 420px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.nb-empty { padding: 44px 16px; text-align: center; color: var(--text-3); }
+
+.nb-cell { display: flex; flex-direction: column; align-items: stretch; }
+.nb-input { height: 30px; padding: 0 8px; text-align: right; }
+.nb-qty { font-weight: 700; }
+.nb-cell-error { margin-top: 2px; font-size: 11px; line-height: 1.25; color: var(--danger); text-align: right; white-space: normal; }
+.nb-cell-error.left { text-align: left; }
+.nb-grid.is-pending .nb-figure { opacity: 0.55; }
+
+/* ---------- bottom band: actions and totals ---------- */
+.nb-bottom { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; }
+.nb-actions { display: flex; flex: 1; flex-direction: column; justify-content: flex-end; gap: 10px; min-width: 0; }
+.nb-actions-row { display: flex; gap: 10px; }
+.nb-actions-row .btn-primary { min-width: 120px; }
+
+.nb-totals-panel {
+  width: 360px; flex: none; padding: 14px 16px;
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow-sm);
+}
+.nb-totals { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 7px 0; margin: 0; font-size: 13px; }
+.nb-totals dt { color: var(--text-2); }
+.nb-totals dd { margin: 0; text-align: right; font-weight: 600; }
+.nb-totals .nb-grand { padding-top: 9px; margin-top: 2px; border-top: 1px solid var(--border); font-size: 16px; font-weight: 800; color: var(--text); }
+.nb-totals-panel.is-pending dd { opacity: 0.55; }
+.nb-roundoff { display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
+.nb-roundoff .input-adorn { width: 120px; }
+.nb-roundoff .input { height: 30px; text-align: right; }
+.nb-roundoff-error { margin-top: 2px; }
+
+@media (max-width: 1279px) {
+  .nb-head > .field { width: 140px; }
+  .nb-totals-panel { width: 320px; }
+}

@@ -15,6 +15,7 @@ const DEFAULT_STATE = {
   checkSetup: () => {},
   completeSetup: async () => {},
   settings: DEFAULT_SETTINGS,
+  settingsLoaded: true,
   reloadSettings: async () => {},
   shop: null,
   reloadShop: async () => {},
@@ -25,6 +26,7 @@ const AppStateContext = createContext(DEFAULT_STATE);
 export function AppStateProvider({ children }) {
   const [setup, setSetup] = useState({ status: 'loading', complete: false, error: null });
   const [settings, setSettings] = useState(DEFAULT_SETTINGS);
+  const [settingsLoaded, setSettingsLoaded] = useState(false);
   const [shop, setShop] = useState(null);
 
   const checkSetup = useCallback(async () => {
@@ -42,6 +44,8 @@ export function AppStateProvider({ children }) {
       setSettings({ ...DEFAULT_SETTINGS, ...(await settingsApi.get()) });
     } catch {
       /* keep the defaults; the gate already reports an unreachable backend */
+    } finally {
+      setSettingsLoaded(true);
     }
   }, []);
 
@@ -65,8 +69,8 @@ export function AppStateProvider({ children }) {
   useEffect(() => { document.documentElement.dataset.theme = settings.theme === 'dark' ? 'dark' : 'light'; }, [settings.theme]);
 
   const value = useMemo(
-    () => ({ setup, checkSetup, completeSetup, settings, reloadSettings, shop, reloadShop }),
-    [setup, checkSetup, completeSetup, settings, reloadSettings, shop, reloadShop],
+    () => ({ setup, checkSetup, completeSetup, settings, settingsLoaded, reloadSettings, shop, reloadShop }),
+    [setup, checkSetup, completeSetup, settings, settingsLoaded, reloadSettings, shop, reloadShop],
   );
   return <AppStateContext.Provider value={value}>{children}</AppStateContext.Provider>;
 }
