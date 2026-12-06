@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { lineBody, lineFromItem, lineFromSaved, previewBody, saveBody } from './billLines';
+import {
+  applyQuote, lineBody, lineFromItem, lineFromSaved, permanentBody, previewBody, pricedChange, saveBody,
+} from './billLines';
 
 const MRP_QUOTE = { itemId: 11, itemType: 'MRP', mrp: 500, discountPercent: 10, rate: 450, source: 'ITEM_DEFAULT' };
 const NET_QUOTE = { itemId: 12, itemType: 'NET_RATE', mrp: null, discountPercent: null, rate: 923.4, source: 'ITEM_DEFAULT' };
@@ -90,5 +92,58 @@ describe('previewBody and saveBody', () => {
       lines: [{ itemId: 11, qty: 2, mrp: 500, discountPercent: 10 }], roundOff: 0.6,
     });
     expect('billId' in body).toBe(false);
+  });
+});
+
+describe('saved-pricing helpers', () => {
+  const mrpLine = () => lineFromItem({ id: 11, name: 'Brake Pad', unit: 'Pcs' }, MRP_QUOTE);
+  const netLine = () => lineFromItem({ id: 12, name: 'Chain Set', unit: 'Box' }, NET_QUOTE);
+
+  it('pricedChange reports a changed cell, and nothing for equal text or an empty cell', () => {
+    expect(pricedChange({ ...mrpLine(), mrp: '550' }, 'mrp'))
+      .toEqual({ cell: 'mrp', field: 'MRP', oldText: '500', newText: '550' });
+    expect(pricedChange({ ...mrpLine(), discountPercent: '15' }, 'discountPercent'))
+      .toEqual({ cell: 'discountPercent', field: 'DISCOUNT_PERCENT', oldText: '10', newText: '15' });
+    expect(pricedChange({ ...netLine(), netRate: '900' }, 'netRate'))
+      .toEqual({ cell: 'netRate', field: 'NET_RATE', oldText: '923.4', newText: '900' });
+
+    expect(pricedChange({ ...mrpLine(), mrp: '500' }, 'mrp')).toBeNull(); // the same text
+    expect(pricedChange({ ...mrpLine(), mrp: '500.00' }, 'mrp')).toBeNull(); // the same number written differently
+    expect(pricedChange({ ...mrpLine(), discountPercent: '10.0' }, 'discountPercent')).toBeNull();
+    expect(pricedChange({ ...netLine(), netRate: '923.40' }, 'netRate')).toBeNull();
+    expect(pricedChange({ ...mrpLine(), mrp: '' }, 'mrp')).toBeNull(); // empty: the preview's message handles it
+    expect(pricedChange({ ...mrpLine(), mrp: '.' }, 'mrp')).toBeNull(); // no digit is empty too
+    expect(pricedChange({ ...mrpLine(), discountPercent: '0' }, 'discountPercent')).not.toBeNull(); // 0 is a value
+
+    expect(pricedChange(mrpLine(), 'qty')).toBeNull(); // Qty is not a priced cell
+    expect(pricedChange({ ...mrpLine(), mrp: '550' }, 'netRate')).toBeNull(); // not a cell of an MRP line
+  });
+
+  it('permanentBody names the backend fields and sends no party on a Cash Bill, and applyQuote copies an answer into the line and its base', () => {
+    const mrpChange = { cell: 'mrp', field: 'MRP', oldText: '500', newText: '550.00' };
+    const discountChange = { cell: 'discountPercent', field: 'DISCOUNT_PERCENT', oldText: '10', newText: '15' };
+    const netChange = { cell: 'netRate', field: 'NET_RATE', oldText: '923.4', newText: '900' };
+
+    expect(permanentBody(mrpLine(), mrpChange, 'CASH', null))
+      .toEqual({ itemId: 11, customer: 'CASH', partyId: null, field: 'MRP', newValue: 550 });
+    expect(permanentBody(netLine(), netChange, 'CASH', null))
+      .toEqual({ itemId: 12, customer: 'CASH', partyId: null, field: 'NET_RATE', newValue: 900 });
+    expect(permanentBody(mrpLine(), discountChange, 'CASH', 9).partyId).toBeNull(); // a Cash Bill never names a party
+    expect(permanentBody(mrpLine(), discountChange, 'PARTY', 9))
+      .toEqual({ itemId: 11, customer: 'PARTY', partyId: 9, field: 'DISCOUNT_PERCENT', newValue: 15 });
+
+    // MRP typed as 550.00 and the discount chosen for this bill only: a saved MRP takes the MRP cell and nothing else
+    const typed = { ...mrpLine(), mrp: '550.00', discountPercent: '12' };
+    const answer = { itemId: 11, itemType: 'MRP', mrp: 550, discountPercent: 10, rate: 495, source: 'ITEM_DEFAULT' };
+    expect(applyQuote(typed, answer, 'mrp')).toMatchObject({
+      mrp: '550', discountPercent: '12', base: { mrp: '550', discountPercent: '10', netRate: '' },
+    });
+    expect(typed.mrp).toBe('550.00'); // the line itself is not changed
+    expect(applyQuote(typed, answer)).toMatchObject({
+      mrp: '550', discountPercent: '10', netRate: '', base: { mrp: '550', discountPercent: '10', netRate: '' },
+    });
+    expect(applyQuote({ ...netLine(), netRate: '900' }, { ...NET_QUOTE, rate: 900 }, 'netRate')).toMatchObject({
+      mrp: '', discountPercent: '', netRate: '900', base: { mrp: '', discountPercent: '', netRate: '900' },
+    });
   });
 });

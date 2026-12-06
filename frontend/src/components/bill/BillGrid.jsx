@@ -5,7 +5,7 @@ import { Money } from '../ui/Money';
 
 const DASH = '—';
 
-function CellInput({ label, value, error, onChange, onKeyDown, inputRef, className }) {
+function CellInput({ label, value, error, onChange, onBlur, onKeyDown, inputRef, className }) {
   return (
     <div className="nb-cell">
       <input
@@ -18,6 +18,7 @@ function CellInput({ label, value, error, onChange, onKeyDown, inputRef, classNa
         className={`input num nb-input ${className ?? ''}`.trim()}
         value={value}
         onChange={(event) => onChange(event.target.value)}
+        onBlur={onBlur}
         onKeyDown={onKeyDown}
       />
       {error && <div className="nb-cell-error" role="alert">{error}</div>}
@@ -33,11 +34,24 @@ function CellInput({ label, value, error, onChange, onKeyDown, inputRef, classNa
  *   fieldErrors   { 'lines[0].qty': 'message', ... }
  *   pending       true while a newer answer is on its way: the figures are dimmed
  *   focusRequest  { key } puts the cursor in that line's Qty box with its text selected
+ *   onCommit      (index, cell, next) when an MRP, Disc. or Net Rate box is left or Enter is pressed in it; cell is
+ *                 mrp, discountPercent or netRate and next is the box receiving the focus, or null.
+ *                 Enter then moves to that line's Qty box.
  */
 export default function BillGrid({
-  lines, figures = {}, fieldErrors = {}, pending = false, focusRequest = null, onChangeCell, onRemove, onQtyEnter,
+  lines, figures = {}, fieldErrors = {}, pending = false, focusRequest = null, onChangeCell, onCommit, onRemove, onQtyEnter,
 }) {
   const qtyBoxes = useRef(new Map());
+
+  // Enter in a priced box commits it and moves on to the Qty box of the same line.
+  function commitOnEnter(event, index, cell, key) {
+    if (event.key !== 'Enter') return;
+    event.preventDefault();
+    const qty = qtyBoxes.current.get(key);
+    onCommit?.(index, cell, qty);
+    qty?.focus();
+    qty?.select();
+  }
 
   useEffect(() => {
     if (!focusRequest) return;
@@ -91,6 +105,8 @@ export default function BillGrid({
                     value={line[priceField]}
                     error={at(priceField)}
                     onChange={(text) => onChangeCell(line.key, priceField, limitMoney(text))}
+                    onBlur={(event) => onCommit?.(index, priceField, event.relatedTarget)}
+                    onKeyDown={(event) => commitOnEnter(event, index, priceField, line.key)}
                   />
                 </td>
                 <td className="r">
@@ -100,6 +116,8 @@ export default function BillGrid({
                       value={line.discountPercent}
                       error={at('discountPercent')}
                       onChange={(text) => onChangeCell(line.key, 'discountPercent', limitMoney(text))}
+                      onBlur={(event) => onCommit?.(index, 'discountPercent', event.relatedTarget)}
+                      onKeyDown={(event) => commitOnEnter(event, index, 'discountPercent', line.key)}
                     />
                   ) : (
                     <span className="subtle">{DASH}</span>

@@ -5,13 +5,14 @@ import AddItemDialog from '../components/bill/AddItemDialog';
 import BillGrid from '../components/bill/BillGrid';
 import BillTotals from '../components/bill/BillTotals';
 import ItemSearch from '../components/bill/ItemSearch';
+import PricingChoiceDialog from '../components/bill/PricingChoiceDialog';
 import { DateInput } from '../components/form/inputs';
 import Button from '../components/ui/Button';
 import ConfirmDialog from '../components/ui/ConfirmDialog';
 import { InlineAlert, LoadingRow } from '../components/ui/Feedback';
 import { useToast } from '../components/ui/Toast';
 import { useBillPreview } from '../hooks/useBillPreview';
-import { lineFromItem, previewBody, saveBody } from '../lib/billLines';
+import { applyQuote, lineFromItem, permanentBody, previewBody, pricedChange, saveBody } from '../lib/billLines';
 import { describeError, fieldErrorMap } from '../lib/errors';
 import { todayIso } from '../lib/format';
 import { useAppState } from '../state/AppState';
@@ -21,6 +22,11 @@ const DATE_ID = 'bill-date';
 
 function freshForm() {
   return { billId: null, billType: 'CASH', party: null, billDate: todayIso(), lines: [], roundOffText: '' };
+}
+
+/** The form with the line that has this key replaced by change(line). */
+function mapLine(form, key, change) {
+  return { ...form, lines: form.lines.map((line) => (line.key === key ? change(line) : line)) };
 }
 
 function reducer(form, action) {
@@ -35,6 +41,12 @@ function reducer(form, action) {
       return { ...form, lines: form.lines.filter((line) => line.key !== action.key) };
     case 'setCell':
       return { ...form, lines: form.lines.map((line) => (line.key === action.key ? { ...line, [action.field]: action.text } : line)) };
+    case 'keepCell': // This Bill Only: the typed text becomes the cell's base
+      return mapLine(form, action.key, (line) => ({ ...line, base: { ...line.base, [action.cell]: line[action.cell] } }));
+    case 'restoreCell': // Cancel: the cell goes back to its base
+      return mapLine(form, action.key, (line) => ({ ...line, [action.cell]: line.base[action.cell] }));
+    case 'takeQuote': // Save Permanently: the cell, and its base, take the server's answer
+      return mapLine(form, action.key, (line) => applyQuote(line, action.quote, action.cell));
     case 'setRoundOff':
       return { ...form, roundOffText: action.text };
     default:
@@ -63,6 +75,8 @@ function NewBillForm({ settings }) {
   const [focusRequest, setFocusRequest] = useState(null);
   const [adding, setAdding] = useState(false);
   const [confirmingClear, setConfirmingClear] = useState(false);
+  const [pendingChange, setPendingChange] = useState(null); // { key, cell }: the committed cell the popup asks about
+  const returnTo = useRef(null); // the box the user was heading for when the popup opened
 
   const preview = useBillPreview(previewBody(form));
 
@@ -103,6 +117,10 @@ function NewBillForm({ settings }) {
   ];
   const canSave = form.lines.length > 0 && !preview.pending && !preview.error && !saving;
 
+  // The popup asks about the cell that was just committed with a different value (SRS section 8).
+  const pendingLine = pendingChange ? form.lines.find((line) => line.key === pendingChange.key) : undefined;
+  const pendingPrice = pendingLine ? pricedChange(pendingLine, pendingChange.cell) : null;
+
   async function addItem(item) {
     setFailure(null);
     try {
@@ -120,6 +138,41 @@ function NewBillForm({ settings }) {
     addItem({ id: saved.id, name: saved.name, unit: saved.unit, itemType: saved.itemType });
   }
 
+  // An MRP, Disc. or Net Rate box was left or Enter was pressed in it: a different value asks what to do with it.
+  function commitCell(index, cell, next = null) {
+    const line = formRef.current.lines[index];
+    if (!line || !pricedChange(line, cell)) return;
+    returnTo.current = next;
+    setPendingChange({ key: line.key, cell });
+  }
+
+  // Closes the popup and puts the cursor in the box the user was heading for.
+  function closePopup() {
+    setPendingChange(null);
+    if (returnTo.current?.isConnected) returnTo.current.focus();
+    returnTo.current = null;
+  }
+
+  function keepOnThisBill() {
+    dispatch({ type: 'keepCell', key: pendingChange.key, cell: pendingChange.cell });
+    closePopup();
+  }
+
+  function cancelChange() {
+    dispatch({ type: 'restoreCell', key: pendingChange.key, cell: pendingChange.cell });
+    closePopup();
+  }
+
+  // Save Permanently is its own request, made at once; the bill is not saved and saving it never writes pricing.
+  // A refusal is thrown to the popup, which shows the message and stays open.
+  async function savePermanently() {
+    const { key, cell } = pendingChange;
+    const partyId = form.party ? form.party.id : null;
+    const quote = await pricingApi.savePermanent(permanentBody(pendingLine, pendingPrice, form.billType, partyId));
+    dispatch({ type: 'takeQuote', key, cell, quote });
+    closePopup();
+  }
+
   async function save() {
     if (!canSave) return;
     const sent = form;
@@ -129,6 +182,7 @@ function NewBillForm({ settings }) {
       const saved = await billApi.create(saveBody(sent));
       toast.success(`Bill ${saved.billNo} saved`);
       dispatch({ type: 'reset' });
+      setPendingChange(null);
       setFocusRequest(null);
       loadNextNumber('CASH');
       focusSearch();
@@ -146,6 +200,7 @@ function NewBillForm({ settings }) {
   function resetBill() {
     dispatch({ type: 'reset' });
     setFailure(null);
+    setPendingChange(null);
     setFocusRequest(null);
     focusSearch();
   }
@@ -190,6 +245,7 @@ function NewBillForm({ settings }) {
         pending={preview.pending}
         focusRequest={focusRequest}
         onChangeCell={(key, field, text) => dispatch({ type: 'setCell', key, field, text })}
+        onCommit={commitCell}
         onRemove={(key) => {
           dispatch({ type: 'removeLine', key });
           focusSearch();
@@ -217,6 +273,16 @@ function NewBillForm({ settings }) {
       </section>
 
       {adding && <AddItemDialog onSaved={addNewItem} onClose={() => setAdding(false)} />}
+      {pendingPrice && (
+        <PricingChoiceDialog
+          line={pendingLine}
+          change={pendingPrice}
+          billType={form.billType}
+          onSavePermanent={savePermanently}
+          onThisBillOnly={keepOnThisBill}
+          onCancel={cancelChange}
+        />
+      )}
       <ConfirmDialog
         open={confirmingClear}
         title="Clear this bill?"

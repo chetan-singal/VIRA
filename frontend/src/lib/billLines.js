@@ -1,3 +1,4 @@
+import { normalizeDecimal, sameDecimal } from './decimalText';
 import { moneyOrNull } from './forms';
 
 /*
@@ -104,4 +105,56 @@ export function saveBody(form) {
     lines: form.lines.map(lineBody),
     roundOff: moneyOrNull(form.roundOffText),
   };
+}
+
+/*
+ * Saved-pricing changes (SRS section 8). A priced cell is mrp, discountPercent or netRate. When one is committed
+ * with a different value the screen asks what to do with it; these helpers decide whether there is a change,
+ * build the request for Save Permanently and copy the server's answer back into the line.
+ */
+
+// The backend's names for the priced cells (PricedField of POST /api/pricing/permanent-changes).
+const PRICED_FIELDS = { mrp: 'MRP', discountPercent: 'DISCOUNT_PERCENT', netRate: 'NET_RATE' };
+
+// An MRP line has the first two cells, a Net Rate line the third.
+const pricedCells = (line) => (line.itemType === 'MRP' ? ['mrp', 'discountPercent'] : ['netRate']);
+
+/**
+ * The change just committed in a priced cell, or null when there is none: the cell is empty, or its text reads
+ * as the same number as the text it had when last committed (line.base), so 500 and 500.00 are no change.
+ * Returns { cell, field, oldText, newText }; field is the backend's name for the cell.
+ */
+export function pricedChange(line, cell) {
+  if (!pricedCells(line).includes(cell)) return null;
+  const newText = text(line[cell]);
+  const oldText = text(line.base?.[cell]);
+  if (normalizeDecimal(newText) === '' || sameDecimal(newText, oldText)) return null;
+  return { cell, field: PRICED_FIELDS[cell], oldText, newText };
+}
+
+/**
+ * Body of POST /api/pricing/permanent-changes for a change from pricedChange. A Cash Bill sends customer CASH and
+ * no party; a Party Bill sends customer PARTY and the bill's party. The value is converted here, once.
+ */
+export function permanentBody(line, change, billType, partyId) {
+  const party = billType === 'PARTY';
+  return {
+    itemId: line.itemId,
+    customer: party ? 'PARTY' : 'CASH',
+    partyId: party ? (partyId ?? null) : null,
+    field: change.field,
+    newValue: moneyOrNull(change.newText),
+  };
+}
+
+/**
+ * Copies a price answer (a PriceQuote) into the line and into its base. With a cell only that cell is taken, so a
+ * saved change in one cell never overwrites what was chosen for another cell (This Bill Only); without a cell every
+ * priced cell of the line's type is taken. The line is not changed in place.
+ */
+export function applyQuote(line, quote, cell) {
+  const answer = { mrp: text(quote.mrp), discountPercent: text(quote.discountPercent), netRate: text(quote.rate) };
+  const taken = {};
+  for (const name of cell ? [cell] : pricedCells(line)) taken[name] = answer[name];
+  return { ...line, ...taken, base: { ...line.base, ...taken } };
 }
