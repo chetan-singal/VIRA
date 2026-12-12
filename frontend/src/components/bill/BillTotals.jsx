@@ -1,7 +1,7 @@
 import { sanitizeMoney } from '../../lib/forms';
 import { formatCount } from '../../lib/format';
 import Button from '../ui/Button';
-import { Money } from '../ui/Money';
+import { Balance, Money } from '../ui/Money';
 
 // The automatic Round Off as the server sent it, written with two decimals and no grouping so it can sit in a box.
 const plain = new Intl.NumberFormat('en-US', { useGrouping: false, minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -10,8 +10,11 @@ const autoText = (value) => (value === null || value === undefined ? '' : plain.
 /**
  * The totals panel (SRS §10.8). Every figure is the preview's; nothing is added up here. Round Off shows the
  * automatic value until something is typed (roundOffText is '' while automatic); Auto goes back to automatic.
+ * On a Party Bill (partyBill) Previous Balance and Total Due follow Grand Total, as the preview sent them (SRS §10.9).
  */
-export default function BillTotals({ totals, pending = false, roundOffText, onRoundOffChange, onAuto, roundOffError }) {
+export default function BillTotals({
+  totals, pending = false, roundOffText, onRoundOffChange, onAuto, roundOffError, partyBill = false, previousBalance, totalDue,
+}) {
   const manual = roundOffText !== '';
 
   return (
@@ -51,6 +54,14 @@ export default function BillTotals({ totals, pending = false, roundOffText, onRo
         </dd>
         <dt className="nb-grand">Grand Total</dt>
         <dd className="nb-grand"><Money value={totals?.grandTotal} /></dd>
+        {partyBill && (
+          <>
+            <dt>Previous Balance</dt>
+            <dd><Balance value={previousBalance} /></dd>
+            <dt className="nb-due">Total Due</dt>
+            <dd className="nb-due"><Balance value={totalDue} /></dd>
+          </>
+        )}
       </dl>
     </div>
   );

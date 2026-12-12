@@ -1,12 +1,14 @@
-import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
-import { useLocation, useNavigate } from 'react-router-dom';
-import { billApi, pricingApi } from '../api/endpoints';
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import { billApi, partyApi, pricingApi } from '../api/endpoints';
 import AddItemDialog from '../components/bill/AddItemDialog';
 import BillGrid from '../components/bill/BillGrid';
 import BillTotals from '../components/bill/BillTotals';
+import ChangeCustomerDialog from '../components/bill/ChangeCustomerDialog';
 import ItemSearch from '../components/bill/ItemSearch';
+import PartyPicker from '../components/bill/PartyPicker';
 import PricingChoiceDialog from '../components/bill/PricingChoiceDialog';
-import { DateInput } from '../components/form/inputs';
+import { ChoiceGroup, DateInput } from '../components/form/inputs';
 import Button from '../components/ui/Button';
 import ConfirmDialog from '../components/ui/ConfirmDialog';
 import { InlineAlert, LoadingRow } from '../components/ui/Feedback';
@@ -19,9 +21,24 @@ import { useAppState } from '../state/AppState';
 
 const SEARCH_ID = 'bill-item-search';
 const DATE_ID = 'bill-date';
+const CUSTOMER_ID = 'bill-customer';
+const BILL_TYPES = [
+  { value: 'CASH', label: 'Cash Bill' },
+  { value: 'PARTY', label: 'Party Bill' },
+];
+const PARTY_NOT_AVAILABLE = 'That party is not available, so New Bill opened with the default bill type from Settings.';
 
-function freshForm() {
-  return { billId: null, billType: 'CASH', party: null, billDate: todayIso(), lines: [], roundOffText: '' };
+function freshForm(billType = 'CASH', party = null) {
+  return { billId: null, billType, party, billDate: todayIso(), lines: [], roundOffText: '' };
+}
+
+const initialForm = (start) => freshForm(start.billType, start.party);
+
+/** The customer a price is asked for: Cash, or the bill's party. */
+function quoteParams(form, itemId) {
+  return form.billType === 'PARTY' && form.party
+    ? { itemId, customer: 'PARTY', partyId: form.party.id }
+    : { itemId, customer: 'CASH' };
 }
 
 /** The form with the line that has this key replaced by change(line). */
@@ -32,7 +49,9 @@ function mapLine(form, key, change) {
 function reducer(form, action) {
   switch (action.type) {
     case 'reset':
-      return freshForm();
+      return freshForm(action.billType);
+    case 'setCustomer': // the lines stay unless the customer dialog sends them priced again
+      return { ...form, billType: action.billType, party: action.party, lines: action.lines ?? form.lines };
     case 'setDate':
       return { ...form, billDate: action.value };
     case 'addLine':
@@ -61,11 +80,11 @@ function isCellOrRoundOff(field) {
   return /^lines\[\d+\]\./.test(field) || field === 'roundOff';
 }
 
-function NewBillForm({ settings }) {
+function NewBillForm({ settings, start, startNotice }) {
   const toast = useToast();
   const navigate = useNavigate();
   const location = useLocation();
-  const [form, dispatch] = useReducer(reducer, undefined, freshForm);
+  const [form, dispatch] = useReducer(reducer, start, initialForm);
   const formRef = useRef(form);
   formRef.current = form;
 
@@ -77,8 +96,15 @@ function NewBillForm({ settings }) {
   const [confirmingClear, setConfirmingClear] = useState(false);
   const [pendingChange, setPendingChange] = useState(null); // { key, cell }: the committed cell the popup asks about
   const returnTo = useRef(null); // the box the user was heading for when the popup opened
+  const [pendingCustomer, setPendingCustomer] = useState(null); // { billType, party }: the new customer the dialog asks about
+  const [notice, setNotice] = useState(startNotice);
+  const [focusTarget, setFocusTarget] = useState({ n: 0, to: 'start' }); // an effect moves the cursor once the screen has updated
 
-  const preview = useBillPreview(previewBody(form));
+  const defaultBillType = settings.defaultBillType === 'PARTY' ? 'PARTY' : 'CASH';
+  const partyBill = form.billType === 'PARTY';
+  const needsParty = partyBill && !form.party; // the item search, the preview and Save wait for a party (P9-8)
+
+  const preview = useBillPreview(previewBody(form), !needsParty);
 
   const loadNextNumber = useCallback(async (billType) => {
     try {
@@ -91,10 +117,15 @@ function NewBillForm({ settings }) {
 
   useEffect(() => { loadNextNumber(form.billType); }, [form.billType, loadNextNumber]);
 
+  // Where the cursor goes: at the start and after a reset by the Settings choice (P9-15); in the item search after a
+  // customer is chosen. On a Party Bill with no party the search is disabled, so the picker gets the cursor.
   useEffect(() => {
-    if (settings.defaultFocusField === 'bill_date') document.getElementById(DATE_ID)?.focus();
+    const current = formRef.current;
+    if (focusTarget.to === 'search') focusSearch();
+    else if (settings.defaultFocusField === 'bill_date') document.getElementById(DATE_ID)?.focus();
+    else if (current.billType === 'PARTY' && !current.party) document.getElementById(CUSTOMER_ID)?.focus();
     else focusSearch();
-  }, [settings.defaultFocusField]);
+  }, [focusTarget, settings.defaultFocusField]);
 
   // The preview's figures belong to the lines that were sent with it: keep that pairing by line key, so a line
   // added or removed while an answer is on its way never shows another line's figures.
@@ -115,7 +146,7 @@ function NewBillForm({ settings }) {
     ...Object.entries(fieldErrors).filter(([field]) => !isCellOrRoundOff(field)).map(([, message]) => message),
     ...(shown?.text ? [shown.text] : []),
   ];
-  const canSave = form.lines.length > 0 && !preview.pending && !preview.error && !saving;
+  const canSave = form.lines.length > 0 && !needsParty && !preview.pending && !preview.error && !saving;
 
   // The popup asks about the cell that was just committed with a different value (SRS section 8).
   const pendingLine = pendingChange ? form.lines.find((line) => line.key === pendingChange.key) : undefined;
@@ -124,7 +155,7 @@ function NewBillForm({ settings }) {
   async function addItem(item) {
     setFailure(null);
     try {
-      const quote = await pricingApi.quote({ itemId: item.id, customer: 'CASH' });
+      const quote = await pricingApi.quote(quoteParams(formRef.current, item.id));
       const line = lineFromItem(item, quote);
       dispatch({ type: 'addLine', line });
       setFocusRequest({ key: line.key });
@@ -181,11 +212,7 @@ function NewBillForm({ settings }) {
     try {
       const saved = await billApi.create(saveBody(sent));
       toast.success(`Bill ${saved.billNo} saved`);
-      dispatch({ type: 'reset' });
-      setPendingChange(null);
-      setFocusRequest(null);
-      loadNextNumber('CASH');
-      focusSearch();
+      startOver(sent.billType);
     } catch (error) {
       if (error?.status === 400 && error.fieldErrors?.length) {
         setFailure({ form: sent, fieldErrors: fieldErrorMap(error), text: null });
@@ -197,12 +224,50 @@ function NewBillForm({ settings }) {
     }
   }
 
-  function resetBill() {
-    dispatch({ type: 'reset' });
+  // Back to an empty bill with the Settings defaults and no party (P9-13). After a save the next number is read here
+  // when the bill type stays the same; a change of type reads it by itself.
+  function startOver(savedType) {
+    dispatch({ type: 'reset', billType: defaultBillType });
     setFailure(null);
     setPendingChange(null);
+    setPendingCustomer(null);
+    setNotice(null);
     setFocusRequest(null);
-    focusSearch();
+    if (savedType === defaultBillType) loadNextNumber(defaultBillType);
+    setFocusTarget((t) => ({ n: t.n + 1, to: 'start' }));
+  }
+
+  function resetBill() {
+    startOver(null);
+  }
+
+  // ---- the customer (SRS 10.1, P9-10) ----
+  function changeBillType(next) {
+    if (next === form.billType) return;
+    if (next === 'PARTY') {
+      dispatch({ type: 'setCustomer', billType: 'PARTY', party: null }); // the lines stay; the dialog opens once a party is picked
+    } else if (form.lines.length === 0 || !form.party) {
+      dispatch({ type: 'setCustomer', billType: 'CASH', party: null }); // no lines, or no party yet: the prices are still Cash prices
+    } else {
+      setPendingCustomer({ billType: 'CASH', party: null });
+    }
+  }
+
+  function pickParty(party) {
+    if (form.party && form.party.id === party.id) return;
+    if (form.lines.length === 0) {
+      dispatch({ type: 'setCustomer', billType: 'PARTY', party });
+      setFocusTarget((t) => ({ n: t.n + 1, to: 'search' }));
+    } else {
+      setPendingCustomer({ billType: 'PARTY', party });
+    }
+  }
+
+  // Reload sends the lines priced again; Keep sends none and the lines stay as they are.
+  function applyCustomer(lines) {
+    dispatch({ type: 'setCustomer', billType: pendingCustomer.billType, party: pendingCustomer.party, lines });
+    setPendingCustomer(null);
+    setFocusTarget((t) => ({ n: t.n + 1, to: 'search' }));
   }
 
   function clear() {
@@ -216,6 +281,7 @@ function NewBillForm({ settings }) {
 
   return (
     <div className="nb-page">
+      {notice && <InlineAlert tone="warning">{notice}</InlineAlert>}
       <section className="nb-head" aria-label="Bill details">
         <div className="field">
           <label className="field-label" htmlFor="bill-no">Next bill no.</label>
@@ -225,16 +291,24 @@ function NewBillForm({ settings }) {
           <label className="field-label" htmlFor={DATE_ID}>Date</label>
           <DateInput id={DATE_ID} value={form.billDate} onChange={(event) => dispatch({ type: 'setDate', value: event.target.value })} />
         </div>
-        <div className="field">
-          <label className="field-label" htmlFor="bill-customer">Customer</label>
-          <input id="bill-customer" className="input" readOnly tabIndex={-1} value="Cash" />
+        <div className="field nb-type">
+          <span className="field-label">Bill Type</span>
+          <ChoiceGroup name="bill-type" label="Bill type" value={form.billType} options={BILL_TYPES} onChange={changeBillType} />
+        </div>
+        <div className="field nb-customer">
+          <label className="field-label" htmlFor={CUSTOMER_ID}>Customer</label>
+          {partyBill ? (
+            <PartyPicker id={CUSTOMER_ID} value={form.party} onChange={pickParty} />
+          ) : (
+            <input id={CUSTOMER_ID} className="input" readOnly tabIndex={-1} value="Cash" />
+          )}
         </div>
         <div className="nb-search">
           <div className="field nb-search-field">
             <label className="field-label" htmlFor={SEARCH_ID}>Search Item</label>
-            <ItemSearch onPick={addItem} />
+            <ItemSearch onPick={addItem} disabled={needsParty} />
           </div>
-          <Button icon="plus" onClick={() => setAdding(true)}>Add New Item</Button>
+          <Button icon="plus" disabled={needsParty} onClick={() => setAdding(true)}>Add New Item</Button>
         </div>
       </section>
 
@@ -267,6 +341,9 @@ function NewBillForm({ settings }) {
           pending={preview.pending}
           roundOffText={form.roundOffText}
           roundOffError={fieldErrors.roundOff}
+          partyBill={partyBill}
+          previousBalance={preview.result?.previousBalance}
+          totalDue={preview.result?.totalDue}
           onRoundOffChange={(text) => dispatch({ type: 'setRoundOff', text })}
           onAuto={() => dispatch({ type: 'setRoundOff', text: '' })}
         />
@@ -281,6 +358,17 @@ function NewBillForm({ settings }) {
           onSavePermanent={savePermanently}
           onThisBillOnly={keepOnThisBill}
           onCancel={cancelChange}
+        />
+      )}
+      {pendingCustomer && (
+        <ChangeCustomerDialog
+          lines={form.lines}
+          from={form.billType === 'PARTY' && form.party ? form.party.label : 'Cash'}
+          to={pendingCustomer.party ? pendingCustomer.party.label : 'Cash'}
+          target={{ billType: pendingCustomer.billType, partyId: pendingCustomer.party ? pendingCustomer.party.id : null }}
+          onReload={applyCustomer}
+          onKeep={() => applyCustomer(undefined)}
+          onCancel={() => setPendingCustomer(null)}
         />
       )}
       <ConfirmDialog
@@ -301,9 +389,44 @@ function NewBillForm({ settings }) {
   );
 }
 
-/** New Bill (SRS §10): the one screen that Edit Bill will also use. It starts once Settings have been read. */
+/**
+ * New Bill (SRS §10): the one screen that Edit Bill will also use. It starts once Settings have been read and, when
+ * the address carries ?partyId= (the party page's New Bill link), once that party has been looked up (P9-14).
+ */
 export default function NewBillPage() {
   const { settings, settingsLoaded } = useAppState();
+  const [searchParams] = useSearchParams();
+  const linkedPartyId = useRef(searchParams.get('partyId')).current; // read once
+  const [link, setLink] = useState({ loading: linkedPartyId !== null, party: null, notice: null });
+
+  useEffect(() => {
+    if (linkedPartyId === null) return undefined;
+    let current = true;
+    const id = Number(linkedPartyId);
+    const lookup = Number.isInteger(id) && id > 0 ? partyApi.get(id) : Promise.resolve(null);
+    lookup
+      .then((party) => {
+        if (!current) return;
+        const usable = Boolean(party) && !party.deleted;
+        setLink({ loading: false, party: usable ? { id: party.id, label: party.name } : null, notice: usable ? null : PARTY_NOT_AVAILABLE });
+      })
+      .catch((error) => {
+        if (!current) return;
+        const notice = error?.status === 404
+          ? PARTY_NOT_AVAILABLE
+          : `${describeError(error)} New Bill opened with the default bill type from Settings.`;
+        setLink({ loading: false, party: null, notice });
+      });
+    return () => { current = false; };
+  }, [linkedPartyId]);
+
+  const defaultBillType = settings.defaultBillType === 'PARTY' ? 'PARTY' : 'CASH';
+  const start = useMemo(
+    () => ({ billType: link.party ? 'PARTY' : defaultBillType, party: link.party }),
+    [link.party, defaultBillType],
+  );
+
   if (!settingsLoaded) return <LoadingRow label="Loading settings…" />;
-  return <NewBillForm settings={settings} />;
+  if (link.loading) return <LoadingRow label="Loading party…" />;
+  return <NewBillForm settings={settings} start={start} startNotice={link.notice} />;
 }
