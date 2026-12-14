@@ -8,6 +8,7 @@ import ChangeCustomerDialog from '../components/bill/ChangeCustomerDialog';
 import ItemSearch from '../components/bill/ItemSearch';
 import PartyPicker from '../components/bill/PartyPicker';
 import PricingChoiceDialog from '../components/bill/PricingChoiceDialog';
+import ShortcutBar from '../components/bill/ShortcutBar';
 import { ChoiceGroup, DateInput } from '../components/form/inputs';
 import Button from '../components/ui/Button';
 import ConfirmDialog from '../components/ui/ConfirmDialog';
@@ -15,13 +16,16 @@ import { InlineAlert, LoadingRow } from '../components/ui/Feedback';
 import { useToast } from '../components/ui/Toast';
 import { useBillPreview } from '../hooks/useBillPreview';
 import { applyQuote, lineFromItem, permanentBody, previewBody, pricedChange, saveBody } from '../lib/billLines';
+import { billKeyAction } from '../lib/billKeys';
 import { describeError, fieldErrorMap } from '../lib/errors';
 import { todayIso } from '../lib/format';
 import { useAppState } from '../state/AppState';
+import { useLeaveGuard, useLeaveRequest } from '../state/LeaveGuard';
 
 const SEARCH_ID = 'bill-item-search';
 const DATE_ID = 'bill-date';
 const CUSTOMER_ID = 'bill-customer';
+const ROUND_OFF_ID = 'bill-round-off';
 const BILL_TYPES = [
   { value: 'CASH', label: 'Cash Bill' },
   { value: 'PARTY', label: 'Party Bill' },
@@ -96,6 +100,7 @@ function NewBillForm({ settings, start, startNotice }) {
   const [confirmingClear, setConfirmingClear] = useState(false);
   const [pendingChange, setPendingChange] = useState(null); // { key, cell }: the committed cell the popup asks about
   const returnTo = useRef(null); // the box the user was heading for when the popup opened
+  const asking = useRef(false); // a pricing question has been raised and its popup is about to show or is showing
   const [pendingCustomer, setPendingCustomer] = useState(null); // { billType, party }: the new customer the dialog asks about
   const [notice, setNotice] = useState(startNotice);
   const [focusTarget, setFocusTarget] = useState({ n: 0, to: 'start' }); // an effect moves the cursor once the screen has updated
@@ -105,6 +110,9 @@ function NewBillForm({ settings, start, startNotice }) {
   const needsParty = partyBill && !form.party; // the item search, the preview and Save wait for a party (P9-8)
 
   const preview = useBillPreview(previewBody(form), !needsParty);
+
+  const requestLeave = useLeaveRequest();
+  useLeaveGuard(form.lines.length > 0); // a bill with lines is unsaved work (OD-6)
 
   const loadNextNumber = useCallback(async (billType) => {
     try {
@@ -174,11 +182,13 @@ function NewBillForm({ settings, start, startNotice }) {
     const line = formRef.current.lines[index];
     if (!line || !pricedChange(line, cell)) return;
     returnTo.current = next;
+    asking.current = true;
     setPendingChange({ key: line.key, cell });
   }
 
   // Closes the popup and puts the cursor in the box the user was heading for.
   function closePopup() {
+    asking.current = false;
     setPendingChange(null);
     if (returnTo.current?.isConnected) returnTo.current.focus();
     returnTo.current = null;
@@ -205,7 +215,7 @@ function NewBillForm({ settings, start, startNotice }) {
   }
 
   async function save() {
-    if (!canSave) return;
+    if (!canSave || asking.current) return; // not while a pricing question is open or about to open
     const sent = form;
     setSaving(true);
     setFailure(null);
@@ -229,6 +239,7 @@ function NewBillForm({ settings, start, startNotice }) {
   function startOver(savedType) {
     dispatch({ type: 'reset', billType: defaultBillType });
     setFailure(null);
+    asking.current = false;
     setPendingChange(null);
     setPendingCustomer(null);
     setNotice(null);
@@ -276,8 +287,61 @@ function NewBillForm({ settings, start, startNotice }) {
   }
 
   function cancel() {
-    navigate(location.key !== 'default' ? -1 : '/');
+    requestLeave(() => navigate(location.key !== 'default' ? -1 : '/'));
   }
+
+  // ---- the function keys (OD-4); the list is in lib/billKeys.js ----
+  function focusCustomer() {
+    if (formRef.current.billType === 'PARTY') document.getElementById(CUSTOMER_ID)?.focus();
+    else document.querySelector('input[name="bill-type"]:checked')?.focus();
+  }
+
+  // F8 and the Save label do what the Save button does. A price box that is still being typed in is left first, so
+  // that its pricing question is asked and the save waits for the answer (SRS section 8).
+  function saveFromKey() {
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && active.closest('.nb-grid')) active.blur();
+    save();
+  }
+
+  function runKey(action) {
+    switch (action) {
+      case 'search':
+        if (needsParty) focusCustomer();
+        else focusSearch();
+        break;
+      case 'customer':
+        focusCustomer();
+        break;
+      case 'roundOff':
+        document.getElementById(ROUND_OFF_ID)?.focus();
+        break;
+      case 'save':
+        saveFromKey();
+        break;
+      case 'clear':
+        clear();
+        break;
+      default:
+        break;
+    }
+  }
+
+  // One listener for the life of the screen; it always calls the latest runKey. While any popup is open the keys
+  // belong to the popup.
+  const keyRunner = useRef(runKey);
+  keyRunner.current = runKey;
+  useEffect(() => {
+    function onKeyDown(event) {
+      const action = billKeyAction(event);
+      if (!action) return;
+      event.preventDefault();
+      if (event.repeat || document.querySelector('[role="dialog"]')) return;
+      keyRunner.current(action);
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   return (
     <div className="nb-page">
@@ -330,6 +394,7 @@ function NewBillForm({ settings, start, startNotice }) {
       <section className="nb-bottom" aria-label="Totals and actions">
         <div className="nb-actions">
           {alertTexts.length > 0 && <InlineAlert tone="error">{alertTexts.join(' ')}</InlineAlert>}
+          <ShortcutBar onAction={runKey} disabled={{ save: !canSave }} />
           <div className="nb-actions-row">
             <Button onClick={cancel}>Cancel</Button>
             <Button onClick={clear}>Clear</Button>

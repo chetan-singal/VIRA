@@ -3,6 +3,7 @@ import { Outlet } from 'react-router-dom';
 import ConfirmDialog from '../components/ui/ConfirmDialog';
 import { useToast } from '../components/ui/Toast';
 import { exitApp } from '../lib/exitApp';
+import { LeaveGuardProvider } from '../state/LeaveGuard';
 import Header from './Header';
 import { PageTitleProvider } from './PageTitle';
 import Sidebar from './Sidebar';
@@ -20,18 +21,20 @@ export default function AppShell() {
   }
 
   return (
-    <PageTitleProvider>
-      <div className="app-shell">
-        <Sidebar onExit={() => setExitOpen(true)} />
-        <div className="app-main">
-          <Header />
-          <main className="app-content"><Outlet /></main>
-          <StatusBar />
+    <LeaveGuardProvider>
+      <PageTitleProvider>
+        <div className="app-shell">
+          <Sidebar onExit={() => setExitOpen(true)} />
+          <div className="app-main">
+            <Header />
+            <main className="app-content"><Outlet /></main>
+            <StatusBar />
+          </div>
         </div>
-      </div>
-      <ConfirmDialog open={exitOpen} title="Close VIRA?" icon="exit" confirmLabel="Exit" onCancel={() => setExitOpen(false)} onConfirm={exit}>
-        <p>Everything you saved is already stored. Close the application?</p>
-      </ConfirmDialog>
-    </PageTitleProvider>
+        <ConfirmDialog open={exitOpen} title="Close VIRA?" icon="exit" confirmLabel="Exit" onCancel={() => setExitOpen(false)} onConfirm={exit}>
+          <p>Everything you saved is already stored. Close the application?</p>
+        </ConfirmDialog>
+      </PageTitleProvider>
+    </LeaveGuardProvider>
   );
 }

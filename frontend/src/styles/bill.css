@@ -2,10 +2,10 @@
    Colours come only from tokens.css, so the dark theme needs no extra rules here. */
 
 .nb-page {
-  --nb-row-h: 40px;
+  --nb-row-h: 38px;
   --nb-th-h: 34px;
   display: flex; flex-direction: column; gap: 12px;
-  height: 100%; min-height: 520px;
+  height: 100%;
 }
 
 /* ---------- header band ---------- */
@@ -23,7 +23,10 @@
 
 /* ---------- the lines ---------- */
 .nb-grid {
-  flex: 1 1 auto; min-height: 200px;
+  /* Up to 15 rows at once (SRS 10.7), more lines scroll inside. A short window takes rows off the grid, never the
+     totals and buttons; below 4 rows the app's content area scrolls instead. */
+  flex: 1 1 auto;
+  min-height: calc(var(--nb-th-h) + 4 * var(--nb-row-h) + 2px);
   max-height: calc(var(--nb-th-h) + 15 * var(--nb-row-h) + 2px);
   overflow: auto;
   background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow-sm);
@@ -35,7 +38,7 @@
   background: var(--surface-3); border-bottom: 1px solid var(--border-strong);
   font-size: 12px; font-weight: 700; color: var(--text-2); text-align: left; white-space: nowrap;
 }
-.nb-table td { height: var(--nb-row-h); padding: 4px 8px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+.nb-table td { height: var(--nb-row-h); padding: 3px 8px; border-bottom: 1px solid var(--border); vertical-align: middle; }
 .nb-table .r { text-align: right; }
 .nb-col-no { width: 56px; }
 .nb-col-unit { width: 88px; }
@@ -48,7 +51,7 @@
 .nb-empty { padding: 44px 16px; text-align: center; color: var(--text-3); }
 
 .nb-cell { display: flex; flex-direction: column; align-items: stretch; }
-.nb-input { height: 30px; padding: 0 8px; text-align: right; }
+.nb-input { height: 30px; padding: 0 8px; text-align: right; scroll-margin-top: calc(var(--nb-th-h) + 8px); scroll-margin-bottom: 8px; }
 .nb-qty { font-weight: 700; }
 .nb-cell-error { margin-top: 2px; font-size: 11px; line-height: 1.25; color: var(--danger); text-align: right; white-space: normal; }
 .nb-cell-error.left { text-align: left; }
@@ -74,6 +77,20 @@
 .nb-roundoff .input-adorn { width: 120px; }
 .nb-roundoff .input { height: 30px; text-align: right; }
 .nb-roundoff-error { margin-top: 2px; }
+
+/* ---------- the strip of function keys ---------- */
+.nb-shortcuts { display: flex; flex-wrap: wrap; gap: 6px 8px; }
+.nb-shortcut {
+  display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px 4px 6px;
+  background: var(--surface-2); border: 1px solid var(--border); border-radius: 6px;
+  font-size: 12px; font-weight: 600; color: var(--text-2); cursor: pointer;
+}
+.nb-shortcut:hover:not(:disabled) { background: var(--surface-3); color: var(--text); }
+.nb-shortcut:disabled { opacity: 0.5; cursor: default; }
+.nb-shortcut kbd {
+  padding: 1px 6px; background: var(--surface); border: 1px solid var(--border-strong); border-bottom-width: 2px;
+  border-radius: 4px; font: inherit; font-size: 11px; font-weight: 700; color: var(--text);
+}
 
 @media (max-width: 1279px) {
   .nb-head > .field { width: 140px; }
