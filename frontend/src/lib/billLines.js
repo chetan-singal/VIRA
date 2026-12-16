@@ -158,3 +158,42 @@ export function applyQuote(line, quote, cell) {
   for (const name of cell ? [cell] : pricedCells(line)) taken[name] = answer[name];
   return { ...line, ...taken, base: { ...line.base, ...taken } };
 }
+
+/*
+ * Edit Bill (SRS 20.5): the screen starts from a saved bill and keeps its lines. Nothing below adds, multiplies or rounds.
+ */
+
+/**
+ * The form of Edit Bill from a saved bill (GET /api/bills/{id}): its id, type, party and date, and one kept line for every
+ * saved line (see lineFromSaved). The Round Off starts automatic; the screen decides from the first preview whether the
+ * saved value was a manual one.
+ */
+export function formFromBill(bill) {
+  return {
+    billId: bill.id,
+    billType: bill.billType,
+    party: bill.partyId === null || bill.partyId === undefined ? null : { id: bill.partyId, label: bill.partyName },
+    billDate: bill.billDate,
+    lines: bill.lines.map(lineFromSaved),
+    roundOffText: '',
+  };
+}
+
+const COMPARED_CELLS = ['key', 'itemId', 'keepLineNo', 'itemType', 'mrp', 'discountPercent', 'netRate', 'qty'];
+
+/** True when the form on the screen is not the form it started from: Edit Bill asks before Cancel and Undo changes only then. */
+export function formChanged(form, original) {
+  if (form.billType !== original.billType || form.billDate !== original.billDate || form.roundOffText !== original.roundOffText) {
+    return true;
+  }
+  if ((form.party?.id ?? null) !== (original.party?.id ?? null) || form.lines.length !== original.lines.length) return true;
+  return form.lines.some((line, index) => COMPARED_CELLS.some((cell) => line[cell] !== original.lines[index][cell]));
+}
+
+// A Round Off as the Round Off box shows it: two decimals, no grouping. Display only.
+const boxFormat = new Intl.NumberFormat('en-US', { useGrouping: false, minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+/** The saved Round Off as text for the Round Off box ('' for none). */
+export function roundOffBoxText(value) {
+  return value === null || value === undefined ? '' : boxFormat.format(value);
+}

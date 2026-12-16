@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
-import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { billApi, partyApi, pricingApi } from '../api/endpoints';
 import AddItemDialog from '../components/bill/AddItemDialog';
 import BillGrid from '../components/bill/BillGrid';
 import BillTotals from '../components/bill/BillTotals';
+import BlockedBillPanel from '../components/bill/BlockedBillPanel';
 import ChangeCustomerDialog from '../components/bill/ChangeCustomerDialog';
 import ItemSearch from '../components/bill/ItemSearch';
 import PartyPicker from '../components/bill/PartyPicker';
@@ -12,11 +13,16 @@ import ShortcutBar from '../components/bill/ShortcutBar';
 import { ChoiceGroup, DateInput } from '../components/form/inputs';
 import Button from '../components/ui/Button';
 import ConfirmDialog from '../components/ui/ConfirmDialog';
-import { InlineAlert, LoadingRow } from '../components/ui/Feedback';
+import { ErrorPanel, InlineAlert, LoadingRow } from '../components/ui/Feedback';
 import { useToast } from '../components/ui/Toast';
+import { useApi } from '../hooks/useApi';
 import { useBillPreview } from '../hooks/useBillPreview';
-import { applyQuote, lineFromItem, permanentBody, previewBody, pricedChange, saveBody } from '../lib/billLines';
+import { usePageTitle } from '../layout/PageTitle';
+import {
+  applyQuote, formChanged, formFromBill, lineFromItem, permanentBody, previewBody, pricedChange, roundOffBoxText, saveBody,
+} from '../lib/billLines';
 import { billKeyAction } from '../lib/billKeys';
+import { sameDecimal } from '../lib/decimalText';
 import { describeError, fieldErrorMap } from '../lib/errors';
 import { todayIso } from '../lib/format';
 import { useAppState } from '../state/AppState';
@@ -36,7 +42,8 @@ function freshForm(billType = 'CASH', party = null) {
   return { billId: null, billType, party, billDate: todayIso(), lines: [], roundOffText: '' };
 }
 
-const initialForm = (start) => freshForm(start.billType, start.party);
+// A new bill starts empty; Edit Bill starts from the form of the saved bill (start.form).
+const initialForm = (start) => start.form ?? freshForm(start.billType, start.party);
 
 /** The customer a price is asked for: Cash, or the bill's party. */
 function quoteParams(form, itemId) {
@@ -54,6 +61,8 @@ function reducer(form, action) {
   switch (action.type) {
     case 'reset':
       return freshForm(action.billType);
+    case 'replace': // Edit Bill, Undo changes: back to the form the page started from
+      return action.form;
     case 'setCustomer': // the lines stay unless the customer dialog sends them priced again
       return { ...form, billType: action.billType, party: action.party, lines: action.lines ?? form.lines };
     case 'setDate':
@@ -79,12 +88,15 @@ function reducer(form, action) {
 
 const focusSearch = () => document.getElementById(SEARCH_ID)?.focus();
 
+/** The cursor request for the Qty box of the first line of an edited bill's form (see BillGrid focusRequest), or null. */
+const firstLine = (form) => (form?.lines[0] ? { key: form.lines[0].key } : null);
+
 /** Errors on a cell or on Round Off show under that box; every other error shows in the alert above the buttons. */
 function isCellOrRoundOff(field) {
   return /^lines\[\d+\]\./.test(field) || field === 'roundOff';
 }
 
-function NewBillForm({ settings, start, startNotice }) {
+function NewBillForm({ settings, start, startNotice, edit = null }) {
   const toast = useToast();
   const navigate = useNavigate();
   const location = useLocation();
@@ -92,10 +104,17 @@ function NewBillForm({ settings, start, startNotice }) {
   const formRef = useRef(form);
   formRef.current = form;
 
+  // Edit Bill (edit = { bill }): the bill number is the bill's own, and Cancel and Undo changes ask only after a change.
+  const editing = edit !== null;
+  const startForm = useRef(start.form ?? null); // the form the page started from, which Undo changes goes back to
+  const roundOffChecked = useRef(!editing); // the first preview decides whether the saved Round Off was a manual one
+
   const [nextNo, setNextNo] = useState(null);
   const [saving, setSaving] = useState(false);
   const [failure, setFailure] = useState(null); // { form, fieldErrors, text }: shown only while the form is unchanged
-  const [focusRequest, setFocusRequest] = useState(null);
+  // An edited bill opens with the cursor in the Qty box of its first line (the item search lists items as soon as it has
+  // the cursor, and that list would cover the lines of the bill).
+  const [focusRequest, setFocusRequest] = useState(() => firstLine(start.form));
   const [adding, setAdding] = useState(false);
   const [confirmingClear, setConfirmingClear] = useState(false);
   const [pendingChange, setPendingChange] = useState(null); // { key, cell }: the committed cell the popup asks about
@@ -112,7 +131,8 @@ function NewBillForm({ settings, start, startNotice }) {
   const preview = useBillPreview(previewBody(form), !needsParty);
 
   const requestLeave = useLeaveRequest();
-  useLeaveGuard(form.lines.length > 0); // a bill with lines is unsaved work (OD-6)
+  const changed = editing && formChanged(form, startForm.current);
+  useLeaveGuard(editing ? changed : form.lines.length > 0); // unsaved work: a bill with lines, or an edit that changed something (OD-6)
 
   const loadNextNumber = useCallback(async (billType) => {
     try {
@@ -123,17 +143,34 @@ function NewBillForm({ settings, start, startNotice }) {
     }
   }, []);
 
-  useEffect(() => { loadNextNumber(form.billType); }, [form.billType, loadNextNumber]);
+  useEffect(() => {
+    if (!editing) loadNextNumber(form.billType); // an edited bill keeps its own number, whatever its type becomes (A1)
+  }, [editing, form.billType, loadNextNumber]);
 
   // Where the cursor goes: at the start and after a reset by the Settings choice (P9-15); in the item search after a
   // customer is chosen. On a Party Bill with no party the search is disabled, so the picker gets the cursor.
   useEffect(() => {
+    if (editing && focusTarget.n === 0) return; // an edited bill starts on its first line (focusRequest above)
     const current = formRef.current;
     if (focusTarget.to === 'search') focusSearch();
     else if (settings.defaultFocusField === 'bill_date') document.getElementById(DATE_ID)?.focus();
     else if (current.billType === 'PARTY' && !current.party) document.getElementById(CUSTOMER_ID)?.focus();
     else focusSearch();
-  }, [focusTarget, settings.defaultFocusField]);
+  }, [focusTarget, settings.defaultFocusField, editing]);
+
+  // Edit Bill: the Round Off starts automatic. When the first preview's automatic value is not the saved one, it starts
+  // manual at the saved value, so opening and saving a bill never changes it (compared as decimals, no arithmetic).
+  useEffect(() => {
+    if (roundOffChecked.current || !preview.result) return;
+    roundOffChecked.current = true;
+    const first = startForm.current;
+    if (formRef.current.lines !== first.lines || formRef.current.roundOffText !== '') return; // already being edited
+    const saved = roundOffBoxText(edit.bill.roundOff);
+    if (sameDecimal(String(preview.result.totals?.autoRoundOff ?? ''), saved)) return;
+    startForm.current = { ...first, roundOffText: saved };
+    dispatch({ type: 'setRoundOff', text: saved });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [preview.result]);
 
   // The preview's figures belong to the lines that were sent with it: keep that pairing by line key, so a line
   // added or removed while an answer is on its way never shows another line's figures.
@@ -220,9 +257,15 @@ function NewBillForm({ settings, start, startNotice }) {
     setSaving(true);
     setFailure(null);
     try {
-      const saved = await billApi.create(saveBody(sent));
-      toast.success(`Bill ${saved.billNo} saved`);
-      startOver(sent.billType);
+      if (editing) {
+        await billApi.update(edit.bill.id, saveBody(sent));
+        toast.success(`Bill ${edit.bill.billNo} updated`);
+        leave();
+      } else {
+        const saved = await billApi.create(saveBody(sent));
+        toast.success(`Bill ${saved.billNo} saved`);
+        startOver(sent.billType);
+      }
     } catch (error) {
       if (error?.status === 400 && error.fieldErrors?.length) {
         setFailure({ form: sent, fieldErrors: fieldErrorMap(error), text: null });
@@ -248,8 +291,19 @@ function NewBillForm({ settings, start, startNotice }) {
     setFocusTarget((t) => ({ n: t.n + 1, to: 'start' }));
   }
 
+  // Clear on a new bill; Undo changes on an edited one, which goes back to the bill as it was opened.
   function resetBill() {
-    startOver(null);
+    if (editing) undoChanges();
+    else startOver(null);
+  }
+
+  function undoChanges() {
+    dispatch({ type: 'replace', form: startForm.current });
+    setFailure(null);
+    asking.current = false;
+    setPendingChange(null);
+    setPendingCustomer(null);
+    setFocusRequest(firstLine(startForm.current)); // back on the first line, as when the bill was opened
   }
 
   // ---- the customer (SRS 10.1, P9-10) ----
@@ -282,12 +336,17 @@ function NewBillForm({ settings, start, startNotice }) {
   }
 
   function clear() {
-    if (form.lines.length > 0) setConfirmingClear(true);
+    if (editing ? changed : form.lines.length > 0) setConfirmingClear(true);
     else resetBill();
   }
 
+  // Save (Edit Bill) and Cancel go back to the screen the user came from; opened by address they go Home (P9-12).
+  function leave() {
+    navigate(location.key !== 'default' ? -1 : '/');
+  }
+
   function cancel() {
-    requestLeave(() => navigate(location.key !== 'default' ? -1 : '/'));
+    requestLeave(leave);
   }
 
   // ---- the function keys (OD-4); the list is in lib/billKeys.js ----
@@ -348,8 +407,8 @@ function NewBillForm({ settings, start, startNotice }) {
       {notice && <InlineAlert tone="warning">{notice}</InlineAlert>}
       <section className="nb-head" aria-label="Bill details">
         <div className="field">
-          <label className="field-label" htmlFor="bill-no">Next bill no.</label>
-          <input id="bill-no" className="input num" readOnly tabIndex={-1} value={nextNo ?? '—'} />
+          <label className="field-label" htmlFor="bill-no">{editing ? 'Bill no.' : 'Next bill no.'}</label>
+          <input id="bill-no" className="input num" readOnly tabIndex={-1} value={editing ? edit.bill.billNo : (nextNo ?? '—')} />
         </div>
         <div className="field">
           <label className="field-label" htmlFor={DATE_ID}>Date</label>
@@ -397,7 +456,7 @@ function NewBillForm({ settings, start, startNotice }) {
           <ShortcutBar onAction={runKey} disabled={{ save: !canSave }} />
           <div className="nb-actions-row">
             <Button onClick={cancel}>Cancel</Button>
-            <Button onClick={clear}>Clear</Button>
+            <Button onClick={clear}>{editing ? 'Undo changes' : 'Clear'}</Button>
             <Button variant="primary" busy={saving} disabled={!canSave} onClick={save}>Save</Button>
           </div>
         </div>
@@ -438,9 +497,9 @@ function NewBillForm({ settings, start, startNotice }) {
       )}
       <ConfirmDialog
         open={confirmingClear}
-        title="Clear this bill?"
+        title={editing ? 'Undo your changes?' : 'Clear this bill?'}
         tone="danger"
-        confirmLabel="Clear"
+        confirmLabel={editing ? 'Undo changes' : 'Clear'}
         cancelLabel="Keep editing"
         onCancel={() => setConfirmingClear(false)}
         onConfirm={() => {
@@ -448,17 +507,21 @@ function NewBillForm({ settings, start, startNotice }) {
           resetBill();
         }}
       >
-        <p>Every line on the screen will be removed. Nothing has been saved yet.</p>
+        <p>
+          {editing
+            ? 'The bill goes back to the way it was when you opened it.'
+            : 'Every line on the screen will be removed. Nothing has been saved yet.'}
+        </p>
       </ConfirmDialog>
     </div>
   );
 }
 
 /**
- * New Bill (SRS §10): the one screen that Edit Bill will also use. It starts once Settings have been read and, when
- * the address carries ?partyId= (the party page's New Bill link), once that party has been looked up (P9-14).
+ * New Bill (SRS §10). It starts once Settings have been read and, when the address carries ?partyId= (the party
+ * page's New Bill link), once that party has been looked up (P9-14).
  */
-export default function NewBillPage() {
+function NewBillRoute() {
   const { settings, settingsLoaded } = useAppState();
   const [searchParams] = useSearchParams();
   const linkedPartyId = useRef(searchParams.get('partyId')).current; // read once
@@ -494,4 +557,40 @@ export default function NewBillPage() {
   if (!settingsLoaded) return <LoadingRow label="Loading settings…" />;
   if (link.loading) return <LoadingRow label="Loading party…" />;
   return <NewBillForm settings={settings} start={start} startNotice={link.notice} />;
+}
+
+/**
+ * Edit Bill (SRS §20.5): the same screen at /bills/:id/edit. It loads the bill and starts the form from it, or says
+ * why the bill cannot be edited (a deleted bill, or one whose Party is deleted) or that it does not exist.
+ */
+function EditBillRoute({ id }) {
+  const { settings, settingsLoaded } = useAppState();
+  const navigate = useNavigate();
+  const location = useLocation();
+  const loaded = useApi((signal) => billApi.get(id, { signal }), [id]);
+  const bill = loaded.data && String(loaded.data.id) === String(id) ? loaded.data : null;
+  const start = useMemo(() => (bill ? { form: formFromBill(bill) } : null), [bill]);
+  usePageTitle(bill ? `Edit Bill — ${bill.billNo}` : null, 'Change a saved bill');
+
+  const back = () => navigate(location.key !== 'default' ? -1 : '/');
+
+  if (!settingsLoaded) return <LoadingRow label="Loading settings…" />;
+  if (loaded.error) {
+    if (loaded.error.status !== 404) return <ErrorPanel error={loaded.error} onRetry={loaded.reload} />;
+    return (
+      <div className="empty">
+        <InlineAlert tone="error" title="Bill not found">This bill does not exist.</InlineAlert>
+        <Button onClick={back}>Back</Button>
+      </div>
+    );
+  }
+  if (!bill || loaded.loading) return <LoadingRow label="Loading bill…" />;
+  if (!bill.actions?.canEdit) return <BlockedBillPanel bill={bill} onBack={back} onRestored={loaded.reload} />;
+  return <NewBillForm key={bill.id} settings={settings} start={start} edit={{ bill }} />;
+}
+
+/** /bills/new is a new bill; /bills/:id/edit is a saved one. */
+export default function NewBillPage() {
+  const { id } = useParams();
+  return id === undefined ? <NewBillRoute /> : <EditBillRoute id={id} />;
 }

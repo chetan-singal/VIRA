@@ -19,7 +19,6 @@ import { AppStateProvider } from './state/AppState';
 const PLACEHOLDERS = [
   { path: 'dashboard', title: 'Dashboard', phase: 11, summary: 'Business overview for Today, This Month, This Year or a custom period.',
     items: ['Five KPI cards, with a red warning for negative Cash in Hand', 'Sales Trend and the two-segment Sales Distribution', 'Recent Bills, Payments and Supplier Payments with row actions'] },
-  { path: 'bills/:id/edit', title: 'Edit Bill', phase: 9, summary: 'The New Bill screen in edit mode.' },
   { path: 'daybook', title: 'Daybook', phase: 10, summary: 'Every bill, with filters, summary tiles and the row-action control.',
     items: ['Include deleted bills toggle (summary stays unchanged)', 'Status column with Revised and Deleted badges', 'Bill preview pane'] },
   { path: 'payment-vouchers', title: 'Payment Vouchers', phase: 10, summary: 'Payments received from parties, with the entry form on the right.' },
@@ -44,6 +43,7 @@ export default function App() {
                 <Route path="shop-profile" element={<ShopProfilePage />} />
                 <Route path="settings" element={<SettingsPage />} />
                 <Route path="bills/new" element={<NewBillPage />} />
+                <Route path="bills/:id/edit" element={<NewBillPage />} />
                 {PLACEHOLDERS.map((p) => (
                   <Route key={p.path} path={p.path} element={<PlaceholderPage {...p} />} />
                 ))}

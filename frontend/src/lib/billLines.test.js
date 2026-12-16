@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
-  applyQuote, lineBody, lineFromItem, lineFromSaved, permanentBody, previewBody, pricedChange, saveBody,
+  applyQuote, formChanged, formFromBill, lineBody, lineFromItem, lineFromSaved, permanentBody, previewBody, pricedChange,
+  roundOffBoxText, saveBody,
 } from './billLines';
 
 const MRP_QUOTE = { itemId: 11, itemType: 'MRP', mrp: 500, discountPercent: 10, rate: 450, source: 'ITEM_DEFAULT' };
@@ -145,5 +146,51 @@ describe('saved-pricing helpers', () => {
     expect(applyQuote({ ...netLine(), netRate: '900' }, { ...NET_QUOTE, rate: 900 }, 'netRate')).toMatchObject({
       mrp: '', discountPercent: '', netRate: '900', base: { mrp: '', discountPercent: '', netRate: '900' },
     });
+  });
+});
+
+describe('edit helpers', () => {
+  const SAVED_LINES = [
+    { lineNo: 1, itemId: 11, itemName: 'Brake Pad', unit: 'Pcs', itemType: 'MRP', mrp: 500, discountPercent: 10, rate: 450, qty: 2, amount: 900 },
+    { lineNo: 2, itemId: null, itemName: 'Old Spring', unit: 'Pcs', itemType: 'NET_RATE', mrp: null, discountPercent: null, rate: 76, qty: 3, amount: 228 },
+  ];
+  const CASH_BILL = { id: 7, billNo: 'C-1250', billType: 'CASH', partyId: null, partyName: null, billDate: '2026-12-01', lines: SAVED_LINES };
+  const PARTY_BILL = { ...CASH_BILL, id: 8, billNo: 'P-2001', billType: 'PARTY', partyId: 7, partyName: 'Ramesh Motors' };
+
+  it('formFromBill starts the form from a Cash Bill and a Party Bill, with every saved line kept under its line number', () => {
+    const cash = formFromBill(CASH_BILL);
+    expect(cash).toMatchObject({ billId: 7, billType: 'CASH', party: null, billDate: '2026-12-01', roundOffText: '' });
+    expect(cash.lines).toHaveLength(2);
+    expect(cash.lines[0]).toMatchObject({ itemId: 11, keepLineNo: 1, name: 'Brake Pad', mrp: '500', discountPercent: '10', netRate: '', qty: '2' });
+    expect(cash.lines[1]).toMatchObject({ itemId: null, keepLineNo: 2, name: 'Old Spring', netRate: '76', qty: '3' });
+    expect(cash.lines[0].key).not.toBe(cash.lines[1].key);
+
+    const party = formFromBill(PARTY_BILL);
+    expect(party).toMatchObject({ billId: 8, billType: 'PARTY', party: { id: 7, label: 'Ramesh Motors' } });
+    expect(previewBody(party)).toMatchObject({ billId: 8, billType: 'PARTY', partyId: 7, roundOff: null });
+    expect(previewBody(party).lines).toEqual([
+      { keepLineNo: 1, qty: 2, mrp: 500, discountPercent: 10 },
+      { keepLineNo: 2, qty: 3, netRate: 76 },
+    ]);
+  });
+
+  it('formChanged sees a typed cell, a removed line, a new date, a new customer and a typed Round Off, and not an untouched form', () => {
+    const original = formFromBill(CASH_BILL);
+    expect(formChanged(original, original)).toBe(false);
+    expect(formChanged({ ...original, lines: [...original.lines] }, original)).toBe(false);
+
+    const typed = { ...original, lines: [{ ...original.lines[0], qty: '5' }, original.lines[1]] };
+    expect(formChanged(typed, original)).toBe(true);
+    expect(formChanged({ ...original, lines: [original.lines[0]] }, original)).toBe(true);
+    expect(formChanged({ ...original, billDate: '2026-12-02' }, original)).toBe(true);
+    expect(formChanged({ ...original, billType: 'PARTY', party: { id: 7, label: 'Ramesh Motors' } }, original)).toBe(true);
+    expect(formChanged({ ...original, roundOffText: '0.00' }, original)).toBe(true);
+  });
+
+  it('roundOffBoxText writes a saved Round Off as the box shows it', () => {
+    expect(roundOffBoxText(-0.4)).toBe('-0.40');
+    expect(roundOffBoxText(0)).toBe('0.00');
+    expect(roundOffBoxText(1250.5)).toBe('1250.50');
+    expect(roundOffBoxText(null)).toBe('');
   });
 });
